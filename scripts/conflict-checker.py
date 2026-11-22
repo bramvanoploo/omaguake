@@ -3,6 +3,7 @@ import sys
 import os
 import re
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -365,44 +366,8 @@ def disable_gesture_conflicts_in_configs(target_fingers):
                         parts[i] = pattern.sub(repl, parts[i])
                 new_content = "".join(parts)
                 if new_content != content:
-                    temp_f = p.with_suffix(f".tmp.{os.getpid()}")
-                    temp_f.write_text(new_content, encoding="utf-8")
-                    temp_f.replace(p)
-            except Exception:
-                pass
-
-def disable_key_conflicts_in_configs(chord_norm):
-    if not HYPR_DIR.exists() or not chord_norm:
-        return
-    c_norm, c_mods, c_k = normalize_key_chord(chord_norm)
-    for p in HYPR_DIR.iterdir():
-        if p.is_file() and p.suffix in [".lua", ".conf"] and "bak" not in p.name:
-            try:
-                content = p.read_text(encoding="utf-8")
-                parts = re.split(r'(-- BEGIN bramvanoploo\.omaguake.*?-- END bramvanoploo\.omaguake)', content, flags=re.DOTALL)
-                changed = False
-                for i in range(len(parts)):
-                    if not parts[i].startswith("-- BEGIN bramvanoploo.omaguake"):
-                        lines = parts[i].splitlines()
-                        new_lines = []
-                        for line in lines:
-                            sline = line.strip()
-                            if sline.startswith("--") or sline.startswith("#"):
-                                new_lines.append(line)
-                                continue
-                            m = re.search(r'(?:o\.bind|hl\.bind)\s*\(\s*[\"\']([^\"\']+)[\"\']', line)
-                            if m:
-                                b_chord = m.group(1).strip()
-                                b_norm, b_mods, b_key = normalize_key_chord(b_chord)
-                                if b_key == c_k and b_mods == c_mods:
-                                    new_lines.append("-- Disabled by OmaGuake (shortcut replaced)")
-                                    new_lines.append("-- " + line)
-                                    changed = True
-                                    continue
-                            new_lines.append(line)
-                        parts[i] = "\n".join(new_lines)
-                if changed:
-                    new_content = "".join(parts)
+                    # One-way edit: keep a copy so the user can undo it.
+                    shutil.copy2(p, p.with_suffix(p.suffix + ".bak"))
                     temp_f = p.with_suffix(f".tmp.{os.getpid()}")
                     temp_f.write_text(new_content, encoding="utf-8")
                     temp_f.replace(p)
@@ -418,8 +383,8 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
             key_res = check_key_conflict(norm_chord)
             if key_res["conflict"]:
                 return {"success": False, "error": key_res["message"]}
-        else:
-            disable_key_conflicts_in_configs(norm_chord)
+        # With unbind, the hl.unbind line emitted in our own block below
+        # supersedes conflicting bindings; never edit user files for keys.
         
     if enable_gestures:
         if not unbind_conflicts:
@@ -463,8 +428,10 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
     try:
         temp_binding.write_text(new_content, encoding="utf-8")
         temp_binding.replace(BINDINGS_LUA)
-    except Exception:
-        BINDINGS_LUA.write_text(new_content, encoding="utf-8")
+    except Exception as e:
+        # No direct-write fallback: a half-written bindings.lua breaks
+        # every keybinding on the machine. Fail loudly instead.
+        return {"success": False, "error": f"Could not update {BINDINGS_LUA}: {e}"}
     
     # Reload hyprland
     try:

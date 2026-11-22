@@ -738,6 +738,12 @@ def main():
                 if o:
                     os.write(1, o)
                 for params, payload in ev:
+                    # Each event can spawn a copy_cmd subprocess of up to
+                    # COPY_TIMEOUT seconds: a chunk full of OSC 52 sets
+                    # would blow past the drain cap, so re-check the
+                    # deadline per event.
+                    if time.monotonic() > deadline:
+                        break
                     handle_event(
                         params,
                         payload,
@@ -748,11 +754,6 @@ def main():
                         last_read_state=read_state,
                         last_key=last_key,
                     )
-            # Release the filter tails so a trailing OSC 52 head and any
-            # held partial sequence go out verbatim.
-            tail = guard.feed(osc52.flush()) + guard.feed(b"", flush=True)
-            if tail:
-                os.write(1, tail)
             done = True
             status = os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st)
 
@@ -761,7 +762,10 @@ def main():
             os.unlink(state_path)
         except OSError:
             pass
-    tail = osc52.flush() + guard.feed(b"", flush=True)
+    # Release the filter tails so a trailing OSC 52 head and any held
+    # partial sequence go out verbatim, in stream order: feed the osc52
+    # tail through the guard so a held alt-screen prefix still precedes it.
+    tail = guard.feed(osc52.flush()) + guard.feed(b"", flush=True)
     if tail:
         os.write(1, tail)
     sys.exit(status)

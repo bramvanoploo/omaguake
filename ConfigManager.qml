@@ -233,11 +233,11 @@ QtObject {
     if (_legacyStatus === 1) {
       var raw = legacySettingsFile.text()
       if (raw && raw.trim()) {
-        // Carry the user's persisted settings to the state directory.
-        // loadSettings() validates/clamps as usual; the raw copy preserves
-        // unknown keys if the file view ever gains any.
-        settingsFile.setText(raw)
+        // Carry the user's persisted settings to the state directory,
+        // re-serialized from the parsed+clamped values so a corrupt or
+        // hand-mangled legacy file cannot poison the new one.
         loadSettings(raw)
+        saveSettings({})
         return
       }
     }

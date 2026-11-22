@@ -62,7 +62,6 @@ BarWidget {
     }
     root.pendingOpen = true
     if (!checkInstalledProc.running) {
-      checkInstalledProc.command = ["pacman", "-Q", "qmltermwidget"]
       checkInstalledProc.running = true
     }
   }

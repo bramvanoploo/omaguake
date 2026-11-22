@@ -347,7 +347,15 @@ var translations = {
     "modal_conflict_gest_configure": "Configurar gestos diferentes…",
     "modal_how_proceed": "¿Cómo desea proceder?",
     "modal_cancel": "No hacer nada (Cancelar)",
-    "modal_conflict_gest_4finger": "Usar gestos de 4 dedos en su lugar…"
+    "modal_conflict_gest_4finger": "Usar gestos de 4 dedos en su lugar…",
+    "dep_dialog_title": "Dependencia requerida",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Repositorios oficiales (extra)",
+    "dep_dialog_desc": "Motor de emulación de terminal rápido y acelerado por hardware, necesario para renderizar shells interactivos, pestañas y colores dentro del overlay del escritorio.",
+    "dep_dialog_prompt": "¿Quieres instalar esta dependencia automáticamente ahora?",
+    "dep_dialog_subtext": "La instalación se realiza mediante tu gestor de paquetes sin confirmaciones adicionales.",
+    "dep_dialog_install": "Instalar",
+    "dep_dialog_cancel": "Cancelar"
   },
   "fr": {
     "language_title": "Langue de l'interface",
@@ -441,7 +449,15 @@ var translations = {
     "modal_conflict_gest_configure": "Configurer d'autres gestes…",
     "modal_how_proceed": "Comment souhaitez-vous procéder ?",
     "modal_cancel": "Ne rien faire (Annuler)",
-    "modal_conflict_gest_4finger": "Utiliser plutôt des gestes à 4 doigts…"
+    "modal_conflict_gest_4finger": "Utiliser plutôt des gestes à 4 doigts…",
+    "dep_dialog_title": "Dépendance requise",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Dépôts officiels (extra)",
+    "dep_dialog_desc": "Moteur d'émulation de terminal rapide et accéléré par le matériel, nécessaire pour afficher les shells interactifs, les onglets et les couleurs dans l'overlay du bureau.",
+    "dep_dialog_prompt": "Souhaitez-vous installer cette dépendance automatiquement maintenant ?",
+    "dep_dialog_subtext": "L'installation s'effectue via votre gestionnaire de paquets sans confirmation supplémentaire.",
+    "dep_dialog_install": "Installer",
+    "dep_dialog_cancel": "Annuler"
   },
   "de": {
     "language_title": "Oberflächensprache",
@@ -535,7 +551,15 @@ var translations = {
     "modal_conflict_gest_configure": "Andere Gesten konfigurieren…",
     "modal_how_proceed": "Wie möchten Sie vorgehen?",
     "modal_cancel": "Nichts tun (Abbrechen)",
-    "modal_conflict_gest_4finger": "Stattdessen 4-Finger-Gesten verwenden…"
+    "modal_conflict_gest_4finger": "Stattdessen 4-Finger-Gesten verwenden…",
+    "dep_dialog_title": "Abhängigkeit erforderlich",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Offizielle Repositories (extra)",
+    "dep_dialog_desc": "Schnelle, hardwarebeschleunigte Terminal-Emulation, erforderlich für interaktive Shells, Tabs und Farben im Desktop-Overlay.",
+    "dep_dialog_prompt": "Möchten Sie diese Abhängigkeit jetzt automatisch installieren?",
+    "dep_dialog_subtext": "Die Installation läuft über Ihren Paketmanager ohne weitere Bestätigungsabfragen.",
+    "dep_dialog_install": "Installieren",
+    "dep_dialog_cancel": "Abbrechen"
   },
   "it": {
     "language_title": "Lingua dell'interfaccia",
@@ -629,7 +653,15 @@ var translations = {
     "modal_conflict_gest_configure": "Configura gesti diversi…",
     "modal_how_proceed": "Come desideri procedere?",
     "modal_cancel": "Non fare nulla (Annulla)",
-    "modal_conflict_gest_4finger": "Usa invece gesti a 4 dita…"
+    "modal_conflict_gest_4finger": "Usa invece gesti a 4 dita…",
+    "dep_dialog_title": "Dipendenza richiesta",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Repository ufficiali (extra)",
+    "dep_dialog_desc": "Motore di emulazione del terminale veloce e accelerato hardware, necessario per renderizzare shell interattive, schede e colori nell'overlay del desktop.",
+    "dep_dialog_prompt": "Vuoi installare questa dipendenza automaticamente ora?",
+    "dep_dialog_subtext": "L'installazione viene eseguita tramite il gestore dei pacchetti senza ulteriori conferme.",
+    "dep_dialog_install": "Installa",
+    "dep_dialog_cancel": "Annulla"
   },
   "pt": {
     "language_title": "Idioma da interface",
@@ -723,7 +755,15 @@ var translations = {
     "modal_conflict_gest_configure": "Configurar gestos diferentes…",
     "modal_how_proceed": "Como você deseja prosseguir?",
     "modal_cancel": "Não fazer nada (Cancelar)",
-    "modal_conflict_gest_4finger": "Usar gestos com 4 dedos em vez disso…"
+    "modal_conflict_gest_4finger": "Usar gestos com 4 dedos em vez disso…",
+    "dep_dialog_title": "Dependência necessária",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Repositórios oficiais (extra)",
+    "dep_dialog_desc": "Motor de emulação de terminal rápido e com aceleração de hardware, necessário para renderizar shells interativos, separadores e cores na sobreposição do ambiente de trabalho.",
+    "dep_dialog_prompt": "Quer instalar esta dependência automaticamente agora?",
+    "dep_dialog_subtext": "A instalação é feita pelo gestor de pacotes sem confirmações adicionais.",
+    "dep_dialog_install": "Instalar",
+    "dep_dialog_cancel": "Cancelar"
   },
   "no": {
     "language_title": "Grensesnittspråk",
@@ -817,7 +857,15 @@ var translations = {
     "modal_conflict_gest_configure": "Konfigurer andre gester…",
     "modal_how_proceed": "Hvordan vil du fortsette?",
     "modal_cancel": "Gjør ingenting (Avbryt)",
-    "modal_conflict_gest_4finger": "Bruk 4-fingersveip i stedet…"
+    "modal_conflict_gest_4finger": "Bruk 4-fingersveip i stedet…",
+    "dep_dialog_title": "Avhengighet kreves",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Offisielle pakkebrønner (extra)",
+    "dep_dialog_desc": "Rask, maskinvareakselerert terminalemulering som trengs for å gjengi interaktive skall, faner og farger i skrivebordsoverlegget.",
+    "dep_dialog_prompt": "Vil du installere denne avhengigheten automatisk nå?",
+    "dep_dialog_subtext": "Installasjonen kjører via pakkehåndtereren uten ytterlige bekreftelser.",
+    "dep_dialog_install": "Installer",
+    "dep_dialog_cancel": "Avbryt"
   },
   "sv": {
     "language_title": "Gränssnittsspråk",
@@ -911,7 +959,15 @@ var translations = {
     "modal_conflict_gest_configure": "Konfigurera andra gester…",
     "modal_how_proceed": "Hur vill du gå vidare?",
     "modal_cancel": "Gör ingenting (Avbryt)",
-    "modal_conflict_gest_4finger": "Använd 4-fingersvep istället…"
+    "modal_conflict_gest_4finger": "Använd 4-fingersvep istället…",
+    "dep_dialog_title": "Beroende krävs",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Officiella paketkällor (extra)",
+    "dep_dialog_desc": "Snabb, hårdvaruaccelererad terminalemulering som krävs för att rendera interaktiva skal, flikar och färger i skrivbordsöverlägget.",
+    "dep_dialog_prompt": "Vill du installera beroendet automatiskt nu?",
+    "dep_dialog_subtext": "Installationen körs via din pakethanterare utan ytterligare bekräftelser.",
+    "dep_dialog_install": "Installera",
+    "dep_dialog_cancel": "Avbryt"
   },
   "fi": {
     "language_title": "Käyttöliittymän kieli",
@@ -1005,7 +1061,15 @@ var translations = {
     "modal_conflict_gest_configure": "Määritä erilaiset eleet…",
     "modal_how_proceed": "Miten haluat edetä?",
     "modal_cancel": "Älä tee mitään (Peruuta)",
-    "modal_conflict_gest_4finger": "Käytä sen sijaan 4 sormen pyyhkäisyeleitä…"
+    "modal_conflict_gest_4finger": "Käytä sen sijaan 4 sormen pyyhkäisyeleitä…",
+    "dep_dialog_title": "Riippuvuus vaaditaan",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Viralliset arkistot (extra)",
+    "dep_dialog_desc": "Nopea, laitteistokiihdytetty terminaaliemulaattori, jota tarvitaan interaktiivisten shell-istuntojen, välilehtien ja värien renderöintiin työpöytäpäällyksessä.",
+    "dep_dialog_prompt": "Haluatko asentaa tämän riippuvuuden automaattisesti nyt?",
+    "dep_dialog_subtext": "Asennus suoritetaan pakettienkäsittelijällä ilman lisävahvistuksia.",
+    "dep_dialog_install": "Asenna",
+    "dep_dialog_cancel": "Peruuta"
   },
   "ru": {
     "language_title": "Язык интерфейса",
@@ -1099,7 +1163,15 @@ var translations = {
     "modal_conflict_gest_configure": "Настроить другие жесты…",
     "modal_how_proceed": "Как вы хотите поступить?",
     "modal_cancel": "Ничего не делать (Отмена)",
-    "modal_conflict_gest_4finger": "Использовать жесты 4 пальцами вместо этого…"
+    "modal_conflict_gest_4finger": "Использовать жесты 4 пальцами вместо этого…",
+    "dep_dialog_title": "Необходима зависимость",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Официальные репозитории (extra)",
+    "dep_dialog_desc": "Быстрая аппаратно-ускоренная эмуляция терминала, необходимая для отрисовки интерактивных оболочек, вкладок и цветов в наложении рабочего стола.",
+    "dep_dialog_prompt": "Установить эту зависимость автоматически сейчас?",
+    "dep_dialog_subtext": "Установка выполняется через ваш пакетный менеджер без дополнительных подтверждений.",
+    "dep_dialog_install": "Установить",
+    "dep_dialog_cancel": "Отмена"
   },
   "hr": {
     "language_title": "Jezik sučelja",
@@ -1193,7 +1265,15 @@ var translations = {
     "modal_conflict_gest_configure": "Konfiguriraj druge geste…",
     "modal_how_proceed": "Kako želite nastaviti?",
     "modal_cancel": "Ne čini ništa (Odustani)",
-    "modal_conflict_gest_4finger": "Umjesto toga koristi geste s 4 prsta…"
+    "modal_conflict_gest_4finger": "Umjesto toga koristi geste s 4 prsta…",
+    "dep_dialog_title": "Potrebna je ovisnost",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "Službeni repozitoriji (extra)",
+    "dep_dialog_desc": "Brzi, hardverski ubrzani emulator terminala potreban za prikaz interaktivnih ljuski, kartica i boja u overlayju radne površine.",
+    "dep_dialog_prompt": "Želite li automatski instalirati ovu ovisnost sada?",
+    "dep_dialog_subtext": "Instalacija se pokreće putem vašeg upravitelja paketima bez dodatnih potvrda.",
+    "dep_dialog_install": "Instaliraj",
+    "dep_dialog_cancel": "Odustani"
   },
   "zh": {
     "language_title": "界面语言",
@@ -1287,7 +1367,15 @@ var translations = {
     "modal_conflict_gest_configure": "配置其他手势…",
     "modal_how_proceed": "您希望如何处理？",
     "modal_cancel": "暂不处理（取消）",
-    "modal_conflict_gest_4finger": "改用 4 指滑动手势…"
+    "modal_conflict_gest_4finger": "改用 4 指滑动手势…",
+    "dep_dialog_title": "需要依赖项",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "官方软件仓库（extra）",
+    "dep_dialog_desc": "快速、硬件加速的终端模拟引擎，用于在桌面覆盖层中渲染交互式 shell、标签页和颜色。",
+    "dep_dialog_prompt": "要现在自动安装此依赖项吗？",
+    "dep_dialog_subtext": "安装将通过您的包管理器执行，无需额外确认提示。",
+    "dep_dialog_install": "安装",
+    "dep_dialog_cancel": "取消"
   },
   "ja": {
     "language_title": "表示言語",
@@ -1381,7 +1469,15 @@ var translations = {
     "modal_conflict_gest_configure": "別のジェスチャーを設定…",
     "modal_how_proceed": "どのように処理しますか？",
     "modal_cancel": "何もしない (キャンセル)",
-    "modal_conflict_gest_4finger": "代わりに4本指ジェスチャーを使用…"
+    "modal_conflict_gest_4finger": "代わりに4本指ジェスチャーを使用…",
+    "dep_dialog_title": "依存関係が必要です",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "公式リポジトリ（extra）",
+    "dep_dialog_desc": "デスクトップオーバーレイ内でインタラクティブシェル、タブ、色を描画するために必要な、高速なハードウェアアクセラレーション対応ターミナルエミュレーションエンジン。",
+    "dep_dialog_prompt": "この依存関係を今すぐ自動的にインストールしますか？",
+    "dep_dialog_subtext": "インストールはパッケージマネージャー経由で実行され、追加の確認は行われません。",
+    "dep_dialog_install": "インストール",
+    "dep_dialog_cancel": "キャンセル"
   },
   "ar": {
     "language_title": "لغة الواجهة",
@@ -1475,6 +1571,14 @@ var translations = {
     "modal_conflict_gest_configure": "تكوين إيماءات مختلفة…",
     "modal_how_proceed": "كيف ترغب في المتابعة؟",
     "modal_cancel": "عدم فعل شيء (إلغاء)",
-    "modal_conflict_gest_4finger": "استخدام إيماءات 4 أصابع بدلاً من ذلك…"
+    "modal_conflict_gest_4finger": "استخدام إيماءات 4 أصابع بدلاً من ذلك…",
+    "dep_dialog_title": "مطلوب اعتمادية",
+    "dep_dialog_subtitle": "OmaGuake Dropdown Terminal",
+    "dep_dialog_repo": "المستودعات الرسمية (extra)",
+    "dep_dialog_desc": "محرك محاكاة طرفية سريع ومعزَّز بالأجهزة مطلوب لعرض الصدفات التفاعلية والتبويبات والألوان داخل طبقة سطح المكتب.",
+    "dep_dialog_prompt": "هل تريد تثبيت هذه الاعتمادية تلقائيًا الآن؟",
+    "dep_dialog_subtext": "يتم التثبيت عبر مدير الحزم لديك دون رسائل تأكيد إضافية.",
+    "dep_dialog_install": "تثبيت",
+    "dep_dialog_cancel": "إلغاء"
   }
 };

@@ -128,7 +128,7 @@ def main():
     emit_live_osc_to_ttys()
 
     if args.notify:
-        for tgt in ["omaguake", "bramvanoploo.omaguake"]:
+        for tgt in ["bramvanoploo.omaguake"]:
             try:
                 subprocess.run(
                     ["omarchy-shell", tgt, "retheme"],

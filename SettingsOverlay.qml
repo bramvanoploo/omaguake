@@ -118,9 +118,11 @@ PopupCard {
   }
 
   function snapPercent(val, fallback) {
-    var num = parseInt(val, 10)
+    var num = parseFloat(val)
     if (isNaN(num)) num = fallback
-    return Math.max(20, Math.min(100, Math.round(num / 5) * 5))
+    // Keep fractional values (edge-drag stores them); the slider's own
+    // step: 5 does the stepping, so rounding here would destroy precision.
+    return Math.max(20, Math.min(100, Math.round(num * 100) / 100))
   }
 
   function loadCurrentSettings() {
@@ -172,8 +174,16 @@ PopupCard {
     gestureCheckProc.running = true
   }
 
+  // Snapshot for rolling back when the conflict-checker apply fails
+  property string prevKeybinding: ""
+  property bool prevGesturesEnabled: false
+  property int prevGestureFingers: 3
+  property bool pendingGestureApply: false
+
   function applyKeybindingDirectly(chord, unbind) {
     if (!configManager) return
+    prevKeybinding = currentKeybinding
+    pendingGestureApply = false
     candidateKeybinding = chord
     currentKeybinding = chord
     applyProc.command = [
@@ -185,11 +195,13 @@ PopupCard {
       unbind ? "1" : "0"
     ]
     applyProc.running = true
-    saveToConfig()
   }
 
   function applyGesturesDirectly(enabled, fingers, unbind) {
     if (!configManager) return
+    prevGesturesEnabled = gesturesEnabled
+    prevGestureFingers = gestureFingers
+    pendingGestureApply = true
     gesturesEnabled = enabled
     gestureFingers = fingers
     applyProc.command = [
@@ -201,7 +213,6 @@ PopupCard {
       unbind ? "1" : "0"
     ]
     applyProc.running = true
-    saveToConfig()
   }
 
   function saveToConfig() {
@@ -286,6 +297,29 @@ PopupCard {
       id: applyProc
       stdout: StdioCollector {
         onStreamFinished: {
+          var res = {}
+          try { res = JSON.parse(String(text || "")) } catch(e) {}
+          if (res.success === true) {
+            root.saveToConfig()
+            root.refreshStatus()
+          } else if (res.success === false) {
+            // Hyprland was left untouched: don't persist a chord/gesture set
+            // that was never applied - roll back and show the reason in the
+            // matching conflict dialog.
+            if (root.pendingGestureApply) {
+              root.gesturesEnabled = root.prevGesturesEnabled
+              root.gestureFingers = root.prevGestureFingers
+              root.suggestedGestureConflict = true
+              root.suggestedGestureConflictMessage = res.error || ""
+              root.gestureConflictDialogOpen = true
+            } else {
+              root.currentKeybinding = root.prevKeybinding
+              root.candidateKeybinding = root.prevKeybinding
+              root.suggestedKeyConflict = true
+              root.suggestedKeyConflictMessage = res.error || ""
+              root.keyConflictDialogOpen = true
+            }
+          }
           root.refreshStatus()
         }
       }

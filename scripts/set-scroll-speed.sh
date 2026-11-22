@@ -35,8 +35,8 @@ esac
 
 if [ "$DIVISOR" -gt 1 ]; then
   ROOT_WHEEL_UP="if-shell -F '#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}' 'send-keys -M' 'set -g @scroll_acc_up 0 ; set -g @scroll_acc_down 0 ; copy-mode -e'"
-  COPY_WHEEL_UP="select-pane ; set-option -F @scroll_acc_up \"#{e|+:#{@scroll_acc_up},1}\" ; if-shell -F \"#{==:#{e|%:#{@scroll_acc_up},$DIVISOR},0}\" \"send-keys -X -N 1 scroll-up\""
-  COPY_WHEEL_DOWN="select-pane ; set-option -F @scroll_acc_down \"#{e|+:#{@scroll_acc_down},1}\" ; if-shell -F \"#{==:#{e|%:#{@scroll_acc_down},$DIVISOR},0}\" \"send-keys -X -N 1 scroll-down\""
+  COPY_WHEEL_UP="select-pane ; set-option -gF @scroll_acc_up \"#{e|+:#{@scroll_acc_up},1}\" ; if-shell -F \"#{==:#{e|%:#{@scroll_acc_up},$DIVISOR},0}\" \"send-keys -X -N 1 scroll-up\""
+  COPY_WHEEL_DOWN="select-pane ; set-option -gF @scroll_acc_down \"#{e|+:#{@scroll_acc_down},1}\" ; if-shell -F \"#{==:#{e|%:#{@scroll_acc_down},$DIVISOR},0}\" \"send-keys -X -N 1 scroll-down\""
 else
   ROOT_WHEEL_UP="if-shell -F '#{||:#{alternate_on},#{pane_in_mode},#{mouse_any_flag}}' 'send-keys -M' 'copy-mode -e'"
   COPY_WHEEL_UP="select-pane ; send-keys -X -N $SCROLL_LINES scroll-up"

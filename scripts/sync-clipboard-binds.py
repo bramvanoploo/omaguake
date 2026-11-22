@@ -2,14 +2,13 @@
 """
 Detect universal copy and paste keybindings configured in Hyprland/Omarchy
 and write them to clipboard_binds.json for Omaguake to capture and translate.
-Supports one-shot execution or daemon mode (--watch) monitoring Hyprland reload events.
+One-shot: OmaGuake runs this at startup and via its syncBinds IPC verb.
 """
 
 import argparse
 import json
 import os
 import pathlib
-import select
 import socket
 import sys
 
@@ -121,44 +120,13 @@ def update_file():
         sys.stderr.write(f"Error writing {OUTPUT_FILE}: {e}\n")
     return data
 
-def watch_events():
-    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-    uid = os.getuid()
-    if not sig:
-        return
-
-    sock_path = f"/run/user/{uid}/hypr/{sig}/.socket2.sock"
-    if not os.path.exists(sock_path):
-        return
-
-    try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.connect(sock_path)
-        s.setblocking(True)
-        buf = ""
-        while True:
-            chunk = s.recv(4096)
-            if not chunk:
-                break
-            buf += chunk.decode("utf-8", errors="replace")
-            while "\n" in buf:
-                line, buf = buf.split("\n", 1)
-                if line.startswith("configreloaded>>"):
-                    update_file()
-    except Exception as e:
-        sys.stderr.write(f"Socket2 watch error: {e}\n")
-
 def main():
     parser = argparse.ArgumentParser(description="Sync clipboard keybindings for Omaguake")
-    parser.add_argument("--watch", action="store_true", help="Watch Hyprland config reloads and keep file updated")
     args = parser.parse_args()
 
     data = update_file()
     print(json.dumps(data))
     sys.stdout.flush()
-
-    if args.watch:
-        watch_events()
 
 if __name__ == "__main__":
     main()

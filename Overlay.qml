@@ -115,13 +115,17 @@ Item {
   }
 
   property bool _destroying: false
+  property int _watcherRestarts: 0
 
   Timer {
     id: watcherRestartTimer
     interval: 2000
     repeat: false
     onTriggered: {
-      if (!root._destroying && !omarchyThemeWatcher.running) {
+      // Cap restarts: a missing watch path or exhausted inotify limits
+      // would otherwise respawn inotifywait every 2s for the whole session.
+      if (!root._destroying && !omarchyThemeWatcher.running && root._watcherRestarts < 5) {
+        root._watcherRestarts += 1
         omarchyThemeWatcher.running = true
       }
     }
@@ -260,11 +264,26 @@ Item {
     return terminalComponent
   }
 
+  // Tab model records are QObjects so the tab-bar Repeater delegates can
+  // bind to title/cwd directly: mutating a field updates the delegate in
+  // place instead of rebuilding the whole tab bar on every title update.
+  Component {
+    id: tabRecord
+    QtObject {
+      property int tabId
+      property string title
+      property string shellName
+      property string cwd
+      property string lastCommand
+      property var termItem
+    }
+  }
+
   function createTab(specifiedId) {
     if (specifiedId !== undefined && specifiedId !== null) {
       var checkId = Number(specifiedId)
       for (var t = 0; t < tabs.length; t++) {
-        if (tabs[t].id === checkId) return
+        if (tabs[t].tabId === checkId) return
       }
     }
     var newId = (specifiedId !== undefined && specifiedId !== null) ? Number(specifiedId) : nextTabId++
@@ -336,15 +355,15 @@ Item {
       root.decreaseHeight()
     })
 
+    var rec = tabRecord.createObject(root)
+    rec.tabId = newId
+    rec.title = (tabs.length + 1) + ": ~"
+    rec.shellName = "bash"
+    rec.cwd = "~"
+    rec.lastCommand = ""
+    rec.termItem = term
     var newTabs = tabs.slice()
-    newTabs.push({
-      id: newId,
-      title: (tabs.length + 1) + ": ~",
-      shellName: "bash",
-      cwd: "~",
-      lastCommand: "",
-      termItem: term
-    })
+    newTabs.push(rec)
     tabs = newTabs
     currentTabIndex = tabs.length - 1
     root.refreshTabTitles()
@@ -364,28 +383,14 @@ Item {
   }
 
   function refreshTabTitles() {
-    var changed = false
-    var updated = tabs.slice()
-    for (var i = 0; i < updated.length; i++) {
-      var tab = updated[i]
-      var tabPos = i + 1
+    for (var i = 0; i < tabs.length; i++) {
+      var tab = tabs[i]
       var cwd = tab.cwd || "~"
       var lastCmd = tab.lastCommand || ""
-      var displayTitle = tabPos + ": " + cwd + (lastCmd ? " " + lastCmd : "")
+      var displayTitle = (i + 1) + ": " + cwd + (lastCmd ? " " + lastCmd : "")
       if (tab.title !== displayTitle) {
-        updated[i] = {
-          id: tab.id,
-          title: displayTitle,
-          shellName: tab.shellName || cwd,
-          cwd: cwd,
-          lastCommand: lastCmd,
-          termItem: tab.termItem
-        }
-        changed = true
+        tab.title = displayTitle
       }
-    }
-    if (changed) {
-      tabs = updated
     }
   }
 
@@ -393,7 +398,7 @@ Item {
     if (index < 0 || index >= tabs.length) return
     var tabToClose = tabs[index]
     if (tabToClose) {
-      Quickshell.execDetached([root.pluginDir + "/scripts/session-manager.py", "kill", "omaguake_tab_" + tabToClose.id])
+      Quickshell.execDetached([root.pluginDir + "/scripts/session-manager.py", "kill", "omaguake_tab_" + tabToClose.tabId])
       if (tabToClose.termItem) {
         try {
           tabToClose.termItem.visible = false
@@ -423,7 +428,7 @@ Item {
 
   function closeTabById(targetId) {
     for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].id === targetId) {
+      if (tabs[i].tabId === targetId) {
         closeTab(i)
         return
       }
@@ -432,7 +437,7 @@ Item {
 
   function updateTabTitleById(targetId, newTitle) {
     for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].id === targetId) {
+      if (tabs[i].tabId === targetId) {
         var tab = tabs[i]
         var shortTitle = String(newTitle || "").trim()
         if (shortTitle.indexOf(":") !== -1) {
@@ -445,21 +450,13 @@ Item {
         }
         var cwd = shortTitle || "~"
         var lastCmd = tab.lastCommand || ""
-        var tabPos = i + 1
-        var displayTitle = tabPos + ": " + cwd + (lastCmd ? " " + lastCmd : "")
+        var displayTitle = (i + 1) + ": " + cwd + (lastCmd ? " " + lastCmd : "")
         if (tab.title === displayTitle && tab.cwd === cwd) {
           return
         }
-        var newTabs = tabs.slice()
-        newTabs[i] = {
-          id: tab.id,
-          title: displayTitle,
-          shellName: cwd,
-          cwd: cwd,
-          lastCommand: lastCmd,
-          termItem: tab.termItem
-        }
-        tabs = newTabs
+        tab.cwd = cwd
+        tab.shellName = cwd
+        tab.title = displayTitle
         return
       }
     }
@@ -467,26 +464,15 @@ Item {
 
   function updateLastCommandById(targetId, cmdText) {
     for (var i = 0; i < tabs.length; i++) {
-      if (tabs[i].id === targetId) {
+      if (tabs[i].tabId === targetId) {
         var tab = tabs[i]
-        var cwd = tab.cwd || "~"
         var trimmed = String(cmdText || "").trim()
         if (trimmed.length > 0) {
           if (tab.lastCommand === trimmed) {
             return
           }
-          var tabPos = i + 1
-          var displayTitle = tabPos + ": " + cwd + " " + trimmed
-          var newTabs = tabs.slice()
-          newTabs[i] = {
-            id: tab.id,
-            title: displayTitle,
-            shellName: tab.shellName || cwd,
-            cwd: cwd,
-            lastCommand: trimmed,
-            termItem: tab.termItem
-          }
-          tabs = newTabs
+          tab.lastCommand = trimmed
+          tab.title = (i + 1) + ": " + (tab.cwd || "~") + " " + trimmed
         }
         return
       }
@@ -806,23 +792,7 @@ Item {
     }
   }
 
-  // Shell IPC Targets
-  IpcHandler {
-    target: "omaguake"
-    function toggle(): void { root.toggle() }
-    function show(): void { root.show() }
-    function hide(): void { root.hide() }
-    function open(): void { root.show() }
-    function close(): void { root.hide() }
-    function newTab(): void { root.createTab() }
-    function closeTab(index: int): void { root.closeTab(index) }
-    function selectTab(index: int): void { root.selectTab(index) }
-    function increaseHeight(): void { root.increaseHeight() }
-    function decreaseHeight(): void { root.decreaseHeight() }
-    function retheme(): void { root.reloadTheme() }
-    function syncBinds(): void { root.reloadClipboardBinds() }
-  }
-
+  // Shell IPC target (manifest id; BarWidget keeps "omaguake.bar" separately)
   IpcHandler {
     target: "bramvanoploo.omaguake"
     function toggle(): void { root.toggle() }

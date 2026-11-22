@@ -373,17 +373,19 @@ Item {
               root.decreaseHeightRequested()
               event.accepted = true
               return
+            } else if (event.key === Qt.Key_T) {
+              root.newTabRequested()
+              event.accepted = true
+              return
+            } else if (event.key === Qt.Key_W) {
+              root.closeTabRequested()
+              event.accepted = true
+              return
             }
           }
-          if (event.key === Qt.Key_T && !(event.modifiers & Qt.ShiftModifier)) {
-            root.newTabRequested()
-            event.accepted = true
-            return
-          } else if (event.key === Qt.Key_W && !(event.modifiers & Qt.ShiftModifier)) {
-            root.closeTabRequested()
-            event.accepted = true
-            return
-          } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+          // Plain Ctrl+W / Ctrl+T are readline bindings (delete word,
+          // transpose chars): pass them to the shell instead of killing tabs.
+          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
             if (event.modifiers & Qt.ShiftModifier || event.key === Qt.Key_Backtab) {
               root.previousTabRequested()
             } else {

@@ -90,6 +90,12 @@
         "description": "Enable multi-finger swipe gestures."
       },
       {
+        "key": "gestureFingers",
+        "type": "number",
+        "label": "Gesture fingers",
+        "description": "Fingers used for the vertical swipe gestures (3 or 4)."
+      },
+      {
         "key": "autoHideOnFocusLoss",
         "type": "boolean",
         "label": "Auto-hide on focus loss",
