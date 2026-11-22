@@ -105,7 +105,9 @@ PYEOF
   CAPTURE_HEIGHT=75
 
   FRAMES="$(mktemp -d /tmp/omaguake-preview-frames.XXXXXX)"
-  cleanup_frames() { rm -rf "$FRAMES"; }
+  # KEEP_FRAMES=1 leaves the before/after screenshots behind for debugging the
+  # crop when detection misbehaves (frames are ~35 MB, clean them up yourself).
+  cleanup_frames() { [[ "${KEEP_FRAMES:-0}" == "1" ]] || rm -rf "$FRAMES"; }
   # Restore on any exit path; signals exit (which runs the EXIT trap) instead
   # of running the handler and falling through into the next capture step.
   trap 'restore_settings; cleanup_frames' EXIT

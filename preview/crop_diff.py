@@ -12,12 +12,18 @@ same scale), and nothing else on screen may change between them.
 Bar regions are excluded (the clock ticks), and the changed rows/columns are
 taken as their longest contiguous runs, so stray cursor or tooltip noise
 outside the card does not stretch the crop.
+
+The mask is dilated (--dilate) before the run search: on dark themes the
+translucent card background matches the wallpaper, leaving the changed
+region fragmented into text/border islands that would split every run.
+The dilation padding is trimmed off the result again (clamped at the scan
+bounds, where a surface touches the screen edge).
 """
 import argparse
 import subprocess
 import sys
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 
 
 def work_area_top():
@@ -41,6 +47,8 @@ def main():
                     help="min per-pixel max-channel delta to count as a change")
     ap.add_argument("--min-rows", type=int, default=40,
                     help="smallest plausible card height, in pixels")
+    ap.add_argument("--dilate", type=int, default=61,
+                    help="bridge mask gaps up to N-1 px before the run search (0 = off)")
     args = ap.parse_args()
 
     before = Image.open(args.before).convert("RGB")
@@ -58,6 +66,8 @@ def main():
     r, g, b = diff.split()
     dmax = ImageChops.lighter(ImageChops.lighter(r, g), b)
     mask = dmax.point(lambda v: 255 if v >= args.threshold else 0)
+    if args.dilate > 1:
+        mask = mask.filter(ImageFilter.MaxFilter(args.dilate))
     px = mask.load()
     top = min(work_area_top(), H - 1)
 
@@ -69,26 +79,53 @@ def main():
                 row_hits[y] += 1
                 col_hits[x] += 1
 
-    def longest_run(hits, limit, n_total):
-        """Longest contiguous run of rows/cols above `limit` changes."""
+    def longest_run(hits, limit, n_total, floor=0, gap=0):
+        """Longest contiguous run of rows/cols above `limit` changes.
+
+        With floor/gap set, a run can also hop over up to `gap` rows/cols that
+        only reach `floor` changes: a surface whose interior matches the
+        wallpaper still shows its side borders and drop shadow on every row it
+        spans, so those sparse rows belong to the surface even where its
+        content is invisible to the diff (blank prompt area, gaps between
+        text lines).
+        """
         best = (0, 0)
         start = None
+        slack = 0
         for i, n in enumerate(hits):
             if n > limit:
                 if start is None:
                     start = i
-            elif start is not None:
-                if i - start > best[1] - best[0]:
+                slack = 0
+            elif start is not None and n >= floor and slack < gap:
+                slack += 1
+            else:
+                if start is not None and i - start > best[1] - best[0]:
                     best = (start, i)
                 start = None
+                slack = 0
         if start is not None and n_total - start > best[1] - best[0]:
             best = (start, n_total)
         return best
 
     peak = max(row_hits) or 1
-    y0, y1 = longest_run(row_hits, max(8, peak * 0.35), H)
+    # shortcut: floor/gap sized for one surface's borders+shadow spanning a
+    # gap up to ~600px; if two surfaces ever sit <600px apart and both have
+    # sparse edge rows, lower the gap.
+    y0, y1 = longest_run(row_hits, max(8, peak * 0.35), H, floor=10, gap=600)
     peak_x = max(col_hits) or 1
     x0, x1 = longest_run(col_hits, max(8, peak_x * 0.35), W)
+
+    if args.dilate > 1:
+        q = (args.dilate - 1) // 2
+        if x0 > 0:
+            x0 += q
+        if y0 > top:
+            y0 += q
+        if x1 < W:
+            x1 -= q
+        if y1 < H:
+            y1 -= q
 
     if y1 - y0 < args.min_rows or x1 - x0 < 40:
         sys.exit(
