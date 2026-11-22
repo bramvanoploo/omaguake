@@ -1274,6 +1274,10 @@ Item {
                   radius: 8
                   color: closeHover.containsMouse ? Qt.rgba(1, 0, 0, 0.2) : "transparent"
 
+                  ToolTip.text: { var _ = config.language; return I18n.t("close_tab") + " (CTRL + SHIFT + W)" }
+                  ToolTip.visible: closeHover.containsMouse
+                  ToolTip.delay: 400
+
                   Text {
                     anchors.centerIn: parent
                     text: "×"
@@ -1339,7 +1343,7 @@ Item {
           Button {
             id: newTabBtn
             text: "+"
-            tooltipText: { var _ = config.language; return I18n.t("open_new_tab") }
+            tooltipText: { var _ = config.language; return I18n.t("open_new_tab") + " (CTRL + SHIFT + T)" }
             fontSize: Style.font.body
             onClicked: root.createTab()
           }
