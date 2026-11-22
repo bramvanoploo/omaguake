@@ -1274,9 +1274,10 @@ Item {
                   radius: 8
                   color: closeHover.containsMouse ? Qt.rgba(1, 0, 0, 0.2) : "transparent"
 
-                  ToolTip.text: { var _ = config.language; return I18n.t("close_tab") + " (CTRL + SHIFT + W)" }
-                  ToolTip.visible: closeHover.containsMouse
-                  ToolTip.delay: 400
+                  PanelToolTip {
+                    visible: closeHover.containsMouse
+                    text: { var _ = config.language; return I18n.t("close_tab") + " (CTRL + SHIFT + W)" }
+                  }
 
                   Text {
                     anchors.centerIn: parent
