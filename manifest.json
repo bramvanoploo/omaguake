@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "bramvanoploo.omaguake",
   "name": "OmaGuake",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Bram van Oploo",
   "license": "MIT",
   "description": "Guake/Yakuake-style drop-down terminal with tabs, gesture controls, and conflict-checked configuration for Omarchy",

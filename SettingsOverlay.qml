@@ -387,7 +387,7 @@ PopupCard {
             Text {
               id: versionText
               anchors.centerIn: parent
-              text: "v" + (configManager && configManager.version ? configManager.version : "1.0.0")
+              text: "v" + (configManager && configManager.version ? configManager.version : "1.1.0")
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               font.bold: true
