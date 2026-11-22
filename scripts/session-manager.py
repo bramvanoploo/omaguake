@@ -91,10 +91,9 @@ def list_sessions():
                 "title": title,
             })
 
-    try:
-        sessions.sort(key=lambda x: int(x["id"]))
-    except Exception:
-        pass
+    # Numeric tab ids first in numeric order, stray non-numeric ids after (a
+    # bare try/except here used to leave the list silently unsorted).
+    sessions.sort(key=lambda x: (0, int(x["id"]), "") if isinstance(x["id"], int) else (1, 0, str(x["id"])))
 
     print(json.dumps(sessions))
 

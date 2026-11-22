@@ -35,6 +35,11 @@ KEY_ALIASES = {
     "DEL": "DELETE",
     "PGUP": "PAGEUP",
     "PGDN": "PAGEDOWN",
+    # The QML recorder emits these symbol chars as the base key ("CTRL + =").
+    # Map them to the keysym names hyprland resolves (case-insensitively).
+    "+": "PLUS",
+    "-": "MINUS",
+    "=": "EQUAL",
 }
 
 # Keys accepted verbatim (letters, digits, function keys) + this allowlist.
@@ -42,6 +47,7 @@ SAFE_KEY_EXTRA = {
     "SPACE", "GRAVE", "RETURN", "TAB", "ESCAPE", "BACKSPACE", "INSERT",
     "DELETE", "HOME", "END", "PAGEUP", "PAGEDOWN", "MINUS", "EQUAL",
     "COMMA", "PERIOD", "SLASH", "SEMICOLON", "APOSTROPHE", "BACKSLASH",
+    "PLUS",
 }
 
 
@@ -62,8 +68,13 @@ def is_safe_key(key):
 def normalize_key_chord(chord_str):
     if not chord_str:
         return None, 0, ""
-    cleaned = chord_str.strip().replace("+", " ").replace(",", " ")
-    tokens = [t.strip() for t in cleaned.split() if t.strip()]
+    # Split on " + " separators first so a lone "+" token (the plus key)
+    # survives; compact hyprland-style chords ("CTRL+SPACE", "CTRL,,SPACE")
+    # only ever arrive when there is no spaced separator at all.
+    cleaned = chord_str.strip()
+    tokens = [t.strip() for t in cleaned.split(" + ") if t.strip()]
+    if len(tokens) == 1:
+        tokens = [t.strip() for t in re.split(r"[+,]", cleaned) if t.strip()]
     if not tokens:
         return None, 0, ""
     
@@ -173,8 +184,7 @@ def find_free_suggestions(exclude_chord=None):
         "ALT + SPACE",
         "CTRL + ALT + T",
         "SUPER + F12",
-        "ALT + F12",
-        "CTRL + GRAVE"
+        "ALT + F12"
     ]
     norm_exclude = normalize_key_chord(exclude_chord)[0] if exclude_chord else ""
     free_suggestions = []
@@ -293,7 +303,7 @@ def get_current_omaguake_status():
                 block_txt = m_block.group(1)
                 m_bind = re.search(r'hl\.bind\(\s*["\']([^"\']+)["\']', block_txt)
                 if m_bind:
-                    applied_key = normalize_key_chord(m_bind.group(1))[0]
+                    applied_key = normalize_key_chord(m_bind.group(1))[0] or ""
                 m_gest = re.search(r'hl\.gesture\(\s*\{\s*fingers\s*=\s*(\d+)', block_txt)
                 if m_gest:
                     applied_gestures = True

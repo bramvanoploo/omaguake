@@ -1378,7 +1378,7 @@ PopupCard {
               delegate: Button {
                 text: root.tr("modal_record_use_alt", { chord: modelData })
                 fontSize: Style.font.caption
-                tooltipText: "Select " + modelData + " as a conflict-free alternative"
+                tooltipText: root.tr("tip_select_alt", { chord: modelData })
                 onClicked: {
                   root.recordedChord = modelData
                   root.checkRecordedKey(modelData)
@@ -1405,7 +1405,7 @@ PopupCard {
           Button {
             text: root.tr("modal_record_override")
             fontSize: Style.font.caption
-            tooltipText: "Unbind the existing shortcut and assign to OmaGuake"
+            tooltipText: root.tr("tip_unbind_assign")
             onClicked: {
               root.applyKeybindingDirectly(root.recordedChord, true)
               root.recordingDialogOpen = false
@@ -1566,7 +1566,7 @@ PopupCard {
             visible: root.customGestureConflict
             text: root.tr("modal_gestures_replace")
             fontSize: Style.font.caption
-            tooltipText: "Disable the existing " + root.candidateGestureFingers + "-finger gesture and assign to OmaGuake"
+            tooltipText: root.tr("tip_disable_gesture_assign", { fingers: root.candidateGestureFingers })
             onClicked: {
               root.applyGesturesDirectly(true, root.candidateGestureFingers, true)
               root.customGesturesDialogOpen = false
@@ -1594,159 +1594,57 @@ PopupCard {
   // =========================================================================
   // MODAL 3: Keybinding Conflict Resolution Dialog
   // =========================================================================
-  Rectangle {
-    id: keyConflictModalScrim
-    visible: root.keyConflictDialogOpen
-    anchors.fill: parent
-    color: Qt.rgba(0, 0, 0, 0.7)
-    radius: Style.cornerRadius
-    z: 110
+  ConflictDialog {
+    open: root.keyConflictDialogOpen
+    title: root.tr("modal_conflict_key_title")
+    message: root.suggestedKeyConflictMessage || root.tr("modal_conflict_key_default_msg")
+    proceedLabel: root.tr("modal_how_proceed")
+    cancelLabel: root.tr("modal_cancel")
+    onClosed: root.keyConflictDialogOpen = false
 
-    MouseArea {
-      anchors.fill: parent
-      onClicked: {} // Block clicks outside the dialog
-    }
-
-    Item {
-      anchors.fill: parent
-      focus: root.keyConflictDialogOpen
-
-      Keys.priority: Keys.BeforeItem
-      Keys.onPressed: function(event) {
-        if (event.key === Qt.Key_Escape) {
-          root.keyConflictDialogOpen = false
-          event.accepted = true
-        }
+    // Option 1: Replace existing keybinding
+    Button {
+      width: parent.width
+      text: root.tr("modal_conflict_key_replace")
+      selected: true
+      tooltipText: root.tr("tip_conflict_replace_key")
+      onClicked: {
+        root.keyConflictDialogOpen = false
+        root.applyKeybindingDirectly("CTRL + SPACE", true)
       }
     }
 
-    Rectangle {
-      width: parent.width - Style.space(32)
-      height: keyConflictCol.implicitHeight + Style.space(32)
-      anchors.centerIn: parent
-      radius: Style.cornerRadius
-      color: Color.background
-      border.color: Color.urgent
-      border.width: 1
+    // Option 2: Record a different keybinding
+    Button {
+      width: parent.width
+      text: root.tr("modal_conflict_key_choose_diff")
+      tooltipText: root.tr("tip_conflict_record_alt")
+      onClicked: {
+        root.keyConflictDialogOpen = false
+        root.openRecordingModal()
+      }
+    }
 
-      Column {
-        id: keyConflictCol
-        anchors.fill: parent
-        anchors.margins: Style.space(16)
-        spacing: Style.space(14)
-
-        Row {
-          spacing: Style.spacing.sm
-          Text {
-            text: "⚠"
-            font.family: Style.font.family
-            font.pixelSize: Style.font.heading
-            color: Color.urgent
-            anchors.verticalCenter: parent.verticalCenter
-          }
-          Text {
-            text: root.tr("modal_conflict_key_title")
-            font.family: Style.font.family
-            font.pixelSize: Style.font.heading
-            font.bold: true
-            color: Color.foreground
-            anchors.verticalCenter: parent.verticalCenter
-          }
-        }
-
-        // Conflict description box
-        Rectangle {
-          width: parent.width
-          height: keyConflictMsgText.implicitHeight + 16
-          radius: Style.cornerRadius > 0 ? 4 : 0
-          color: Qt.rgba(0.9, 0.2, 0.2, 0.15)
-          border.color: Color.urgent
-          border.width: 1
-
-          Text {
-            id: keyConflictMsgText
-            anchors.fill: parent
-            anchors.margins: 8
-            text: root.suggestedKeyConflictMessage || root.tr("modal_conflict_key_default_msg")
-            textFormat: Text.PlainText
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-            color: Color.urgent
-            verticalAlignment: Text.AlignVCenter
-          }
-        }
-
-        Text {
-          text: root.tr("modal_how_proceed")
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
-          font.bold: true
-          color: Color.foreground
-        }
-
-        // Action Options
-        Column {
-          width: parent.width
-          spacing: Style.space(8)
-
-          // Option 1: Replace existing keybinding
-          Button {
-            width: parent.width
-            text: root.tr("modal_conflict_key_replace")
-            selected: true
-            tooltipText: "Disables the conflicting binding in Hyprland and assigns CTRL + SPACE to OmaGuake"
-            onClicked: {
-              root.keyConflictDialogOpen = false
-              root.applyKeybindingDirectly("CTRL + SPACE", true)
-            }
-          }
-
-          // Option 2: Record a different keybinding
-          Button {
-            width: parent.width
-            text: root.tr("modal_conflict_key_choose_diff")
-            tooltipText: "Record an alternative shortcut such as F12 or CTRL + GRAVE"
-            onClicked: {
-              root.keyConflictDialogOpen = false
-              root.openRecordingModal()
-            }
-          }
-
-          // Quick conflict-free suggestions row
-          Row {
-            visible: root.keySuggestions && root.keySuggestions.length > 0
-            spacing: 6
-            Text {
-              text: root.tr("modal_conflict_key_alternatives")
-              font.family: Style.font.family
-              font.pixelSize: Style.font.caption
-              color: Color.muted
-              anchors.verticalCenter: parent.verticalCenter
-            }
-            Repeater {
-              model: root.keySuggestions
-              delegate: Button {
-                text: root.tr("modal_conflict_key_assign", { chord: modelData })
-                fontSize: Style.font.caption
-                tooltipText: "Use " + modelData + " as shortcut"
-                onClicked: {
-                  root.keyConflictDialogOpen = false
-                  root.applyKeybindingDirectly(modelData, false)
-                }
-              }
-            }
-          }
-        }
-
-        // Footer / Cancel
-        Row {
-          anchors.right: parent.right
-          spacing: Style.spacing.sm
-
-          Button {
-            text: root.tr("modal_cancel")
-            onClicked: root.keyConflictDialogOpen = false
+    // Quick conflict-free suggestions row
+    Row {
+      visible: root.keySuggestions && root.keySuggestions.length > 0
+      spacing: 6
+      Text {
+        text: root.tr("modal_conflict_key_alternatives")
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        color: Color.muted
+        anchors.verticalCenter: parent.verticalCenter
+      }
+      Repeater {
+        model: root.keySuggestions
+        delegate: Button {
+          text: root.tr("modal_conflict_key_assign", { chord: modelData })
+          fontSize: Style.font.caption
+          tooltipText: root.tr("tip_use_candidate", { chord: modelData })
+          onClicked: {
+            root.keyConflictDialogOpen = false
+            root.applyKeybindingDirectly(modelData, false)
           }
         }
       }
@@ -1756,138 +1654,36 @@ PopupCard {
   // =========================================================================
   // MODAL 4: Gesture Conflict Resolution Dialog
   // =========================================================================
-  Rectangle {
-    id: gestureConflictModalScrim
-    visible: root.gestureConflictDialogOpen
-    anchors.fill: parent
-    color: Qt.rgba(0, 0, 0, 0.7)
-    radius: Style.cornerRadius
-    z: 110
+  ConflictDialog {
+    open: root.gestureConflictDialogOpen
+    title: root.tr("modal_conflict_gest_title")
+    message: root.suggestedGestureConflictMessage || root.tr("modal_conflict_gest_default_msg")
+    proceedLabel: root.tr("modal_how_proceed")
+    cancelLabel: root.tr("modal_cancel")
+    onClosed: root.gestureConflictDialogOpen = false
 
-    MouseArea {
-      anchors.fill: parent
-      onClicked: {} // Block clicks outside the dialog
-    }
-
-    Item {
-      anchors.fill: parent
-      focus: root.gestureConflictDialogOpen
-
-      Keys.priority: Keys.BeforeItem
-      Keys.onPressed: function(event) {
-        if (event.key === Qt.Key_Escape) {
-          root.gestureConflictDialogOpen = false
-          event.accepted = true
-        }
+    // Option 1: Replace existing gesture
+    Button {
+      width: parent.width
+      text: root.tr("modal_conflict_gest_replace")
+      selected: true
+      tooltipText: root.tr("tip_conflict_replace_gestures")
+      onClicked: {
+        root.gestureConflictDialogOpen = false
+        root.applyGesturesDirectly(true, 3, true)
       }
     }
 
-    Rectangle {
-      width: parent.width - Style.space(32)
-      height: gestureConflictCol.implicitHeight + Style.space(32)
-      anchors.centerIn: parent
-      radius: Style.cornerRadius
-      color: Color.background
-      border.color: Color.urgent
-      border.width: 1
-
-      Column {
-        id: gestureConflictCol
-        anchors.fill: parent
-        anchors.margins: Style.space(16)
-        spacing: Style.space(14)
-
-        Row {
-          spacing: Style.spacing.sm
-          Text {
-            text: "⚠"
-            font.family: Style.font.family
-            font.pixelSize: Style.font.heading
-            color: Color.urgent
-            anchors.verticalCenter: parent.verticalCenter
-          }
-          Text {
-            text: root.tr("modal_conflict_gest_title")
-            font.family: Style.font.family
-            font.pixelSize: Style.font.heading
-            font.bold: true
-            color: Color.foreground
-            anchors.verticalCenter: parent.verticalCenter
-          }
-        }
-
-        // Conflict description box
-        Rectangle {
-          width: parent.width
-          height: gestureConflictMsgText.implicitHeight + 16
-          radius: Style.cornerRadius > 0 ? 4 : 0
-          color: Qt.rgba(0.9, 0.2, 0.2, 0.15)
-          border.color: Color.urgent
-          border.width: 1
-
-          Text {
-            id: gestureConflictMsgText
-            anchors.fill: parent
-            anchors.margins: 8
-            text: root.suggestedGestureConflictMessage || root.tr("modal_conflict_gest_default_msg")
-            textFormat: Text.PlainText
-            font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            wrapMode: Text.WordWrap
-            color: Color.urgent
-            verticalAlignment: Text.AlignVCenter
-          }
-        }
-
-        Text {
-          text: root.tr("modal_how_proceed")
-          font.family: Style.font.family
-          font.pixelSize: Style.font.bodySmall
-          font.bold: true
-          color: Color.foreground
-        }
-
-        // Action Options
-        Column {
-          width: parent.width
-          spacing: Style.space(8)
-
-          // Option 1: Replace existing gesture
-          Button {
-            width: parent.width
-            text: root.tr("modal_conflict_gest_replace")
-            selected: true
-            tooltipText: "Disables the conflicting 3-finger gestures and assigns swipe down/up to OmaGuake"
-            onClicked: {
-              root.gestureConflictDialogOpen = false
-              root.applyGesturesDirectly(true, 3, true)
-            }
-          }
-
-          // Option 2: Choose 4-finger gestures
-          Button {
-            width: parent.width
-            text: root.tr("modal_conflict_gest_4finger")
-            tooltipText: "Open Custom Gestures dialog to select 4 fingers"
-            onClicked: {
-              root.gestureConflictDialogOpen = false
-              root.candidateGestureFingers = 4
-              root.checkCustomGesture(4)
-              root.customGesturesDialogOpen = true
-            }
-          }
-        }
-
-        // Footer / Cancel
-        Row {
-          anchors.right: parent.right
-          spacing: Style.spacing.sm
-
-          Button {
-            text: root.tr("modal_cancel")
-            onClicked: root.gestureConflictDialogOpen = false
-          }
-        }
+    // Option 2: Choose 4-finger gestures
+    Button {
+      width: parent.width
+      text: root.tr("modal_conflict_gest_4finger")
+      tooltipText: root.tr("tip_conflict_custom_gestures")
+      onClicked: {
+        root.gestureConflictDialogOpen = false
+        root.candidateGestureFingers = 4
+        root.checkCustomGesture(4)
+        root.customGesturesDialogOpen = true
       }
     }
   }

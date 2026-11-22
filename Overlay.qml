@@ -89,30 +89,9 @@ Item {
     paste: [{ modmask: 64, key: "V" }]
   })
 
-  // Watch Omarchy theme state files directly
-  FileView {
-    id: omarchyThemeNameFile
-    path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme.name"
-    watchChanges: true
-    printErrors: false
-    onLoaded: root.reloadTheme()
-    onFileChanged: {
-      reload()
-      root.reloadTheme()
-    }
-  }
-
-  FileView {
-    id: omarchyColorsFile
-    path: Quickshell.env("HOME") + "/.local/state/omarchy/current/theme/colors.toml"
-    watchChanges: true
-    printErrors: false
-    onLoaded: root.reloadTheme()
-    onFileChanged: {
-      reload()
-      root.reloadTheme()
-    }
-  }
+  // Theme file changes are handled by the inotifywait watcher below (it
+  // covers theme.name, theme/, background/ and *colors*); the initial read
+  // happens in Component.onCompleted.
 
   property bool _destroying: false
   property int _watcherRestarts: 0

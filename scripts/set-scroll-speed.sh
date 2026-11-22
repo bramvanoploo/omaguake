@@ -24,6 +24,16 @@ if ! command -v tmux >/dev/null 2>&1 || ! tmux -L "$SOCKET" list-sessions >/dev/
   exit 0
 fi
 
+# Idempotence marker: the bar and the overlay each run their own ConfigManager,
+# so every scroll-speed change spawns this script twice; skip if the level is
+# already applied.
+# shortcut: trusts that only this script touches these binds; a manual tmux
+# bind edit at the same level only re-applies on level change or tmux restart.
+CURRENT="$(tmux -L "$SOCKET" show-options -gqv @omaguake_scroll_speed 2>/dev/null || true)"
+if [ "$CURRENT" = "$SPEED" ]; then
+  exit 0
+fi
+
 case "$SPEED" in
   1) DIVISOR=3; SCROLL_LINES=1 ;;
   2) DIVISOR=2; SCROLL_LINES=1 ;;
@@ -44,6 +54,7 @@ else
 fi
 
 tmux -L "$SOCKET" \
+  set-option -g @omaguake_scroll_speed "$SPEED" \; \
   set-option -g @scroll_acc_up 0 \; \
   set-option -g @scroll_acc_down 0 \; \
   bind-key -T root WheelUpPane "$ROOT_WHEEL_UP" \; \
