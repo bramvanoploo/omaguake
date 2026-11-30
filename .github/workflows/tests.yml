@@ -29,10 +29,11 @@ jobs:
         run: python3 tests/gen-testables.py
 
       - name: Run QML tests
-        run: >
-          QT_QPA_PLATFORM=offscreen /usr/lib/qt6/bin/qmltestrunner
-          -import tests/shims -input tests
-          -o build/junit.xml,junitxml -o -,txt
+        run: |
+          mkdir -p build  # gitignored, so absent on a clean checkout
+          QT_QPA_PLATFORM=offscreen /usr/lib/qt6/bin/qmltestrunner \
+            -import tests/shims -input tests \
+            -o build/junit.xml,junitxml -o -,txt
 
       - uses: actions/upload-artifact@v4
         if: always()
