@@ -9,7 +9,7 @@ QtObject {
 
   property string pluginDir: ""
   readonly property string homeDir: Quickshell.env("HOME") || ""
-  property string version: "1.1.0"
+  property string version: "1.1.1"
   // Settings must live outside the plugin directory: Omarchy 4.5's shell
   // watches everything under ~/.config/omarchy/plugins/ and reloads the
   // plugin on any save there. Writing settings.json in-place on every panel
@@ -51,6 +51,12 @@ QtObject {
     if (pluginDir && _settingsLoadedOnce) {
       applyTmuxScrollSpeed(scrollSpeed)
     }
+    // Blur rule at startup: the panel's blur surface needs the layer rule
+    // even if the user never applied a keybinding through the settings UI.
+    // ensure-blur is idempotent and only reloads Hyprland when it changes.
+    if (pluginDir) {
+      Quickshell.execDetached([root.conflictCheckerScript, "ensure-blur"])
+    }
   }
 
   function clampStep(val, lo, hi, fallback) {
@@ -67,33 +73,7 @@ QtObject {
     Quickshell.execDetached([root.pluginDir + "/scripts/set-scroll-speed.sh", String(s)])
   }
 
-  // System theme opacity tracking (from omasettings.json)
-  property real systemActiveOpacity: 0.88
-
-  function loadOmaSettings(raw) {
-    if (!raw) return
-    try {
-      var d = JSON.parse(raw)
-      if (d.hypr && d.hypr["active-opacity"] !== undefined) {
-        var op = parseFloat(d.hypr["active-opacity"])
-        if (op > 0 && op <= 1.0) {
-          systemActiveOpacity = op
-        }
-      }
-    } catch (e) {}
-  }
-
-  property var _omaSettingsFile: FileView {
-    id: omaSettingsFile
-    path: root.homeDir + "/.config/omarchy/omasettings.json"
-    watchChanges: true
-    printErrors: false
-    onLoaded: root.loadOmaSettings(text())
-    onFileChanged: reload()
-  }
-
   property var _manifestFile: FileView {
-    id: manifestFile
     path: root.pluginDir + "/manifest.json"
     watchChanges: false
     printErrors: false
@@ -106,7 +86,6 @@ QtObject {
   }
 
   signal settingsLoaded()
-  signal settingsChanged()
 
   // Clamp persisted numbers so a hand-edited/corrupt settings.json can never
   // produce a zero-size panel, invisible overlay, or invalid gesture config.
@@ -215,7 +194,6 @@ QtObject {
     }
 
     settingsFile.setText(JSON.stringify(payload, null, 2) + "\n")
-    settingsChanged()
   }
 
   // One-time migration bookkeeping for the settings move out of the plugin

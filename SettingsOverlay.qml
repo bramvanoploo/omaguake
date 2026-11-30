@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import Quickshell
 import Quickshell.Io
 import qs.Commons
 import qs.Ui
@@ -13,9 +12,10 @@ PopupCard {
 
   // Configuration properties
   property string currentKeybinding: ""
-  property string candidateKeybinding: ""
-  property int panelHeightPercent: 50
-  property int panelWidthPercent: 100
+  // real, not int: edge-drag stores fractional percents (see snapPercent) and
+  // int would truncate the precision on save.
+  property real panelHeightPercent: 50
+  property real panelWidthPercent: 100
   property int overlayOpacityPercent: 90
   property int scrollSpeed: 3
   property string tabsPosition: "bottom"
@@ -28,6 +28,8 @@ PopupCard {
   }
 
   function tr(key, params) {
+    // selectedLanguage is referenced only to register it as a binding
+    // dependency: re-evaluates translated text when the language changes.
     var _ = selectedLanguage
     return I18n.t(key, params)
   }
@@ -39,6 +41,16 @@ PopupCard {
   property bool gesturesEnabled: false
   property int gestureFingers: 3
   property bool autoHideOnFocusLoss: true
+
+  // Text-role contrast: Color.muted measures 2.25:1 and Color.urgent 3.37:1
+  // against Color.background on the current Omarchy theme - both fail WCAG
+  // AA for text. Composite legible variants for text roles; borders keep the
+  // raw tokens (non-text UI only needs 3:1).
+  readonly property color secondaryText: Util.alpha(Color.foreground, 0.72)
+  readonly property color errorText: Qt.lighter(Color.urgent, 1.6)
+
+  // Escape emits this so the bar closes the panel (see BarWidget.qml).
+  signal closeRequested()
 
   // Status & conflict properties from status process
   property bool suggestedKeyConflict: false
@@ -98,10 +110,10 @@ PopupCard {
   property string customGestureConflictMessage: ""
 
   padding: Style.space(20)
-  contentWidth: fittedContentWidth(Style.space(490))
+  contentWidth: fittedContentWidth(Style.space(593))
   // The options below the header scroll, so the card no longer grows with
-  // the number of settings: cap the height at 72% of the space the bar leaves.
-  readonly property real maxCardHeight: availableCardHeight > 0 ? Math.round(availableCardHeight * 0.72) : 0
+  // the number of settings: cap the height at 65% of the space the bar leaves.
+  readonly property real maxCardHeight: availableCardHeight > 0 ? Math.round(availableCardHeight * 0.648) : 0
   contentHeight: fittedContentHeight(headerCol.implicitHeight + Style.space(10) + contentCol.implicitHeight, maxCardHeight)
 
   onOpenChanged: {
@@ -118,11 +130,11 @@ PopupCard {
   }
 
   function snapPercent(val, fallback) {
-    var num = parseFloat(val)
-    if (isNaN(num)) num = fallback
-    // Keep fractional values (edge-drag stores them); the slider's own
-    // step: 5 does the stepping, so rounding here would destroy precision.
-    return Math.max(20, Math.min(100, Math.round(num * 100) / 100))
+    // Same job as ConfigManager.clampPercent (parse, clamp 20..100, keep two
+    // decimals for edge-drag precision); reuse it so the range contract and
+    // the rounding can never drift between settings UI and persistence.
+    if (!configManager) return fallback
+    return configManager.clampPercent(val, 20, 100, fallback)
   }
 
   function loadCurrentSettings() {
@@ -136,7 +148,6 @@ PopupCard {
       selectedLanguage = configManager.language || ""
       I18n.setLanguageOverride(selectedLanguage)
       currentKeybinding = configManager.keybinding || ""
-      candidateKeybinding = configManager.keybinding || ""
       gesturesEnabled = configManager.gesturesEnabled || false
       gestureFingers = configManager.gestureFingers || 3
       autoHideOnFocusLoss = configManager.autoHideOnFocusLoss !== false
@@ -164,12 +175,19 @@ PopupCard {
   function checkRecordedKey(chord) {
     if (!configManager || !chord) return
     isCheckingRecordedKey = true
+    // Drop the previous check's result so a slow re-check can't show it
+    // while the new one is still running.
+    recordedConflict = false
+    recordedConflictMessage = ""
+    recordedSuggestions = []
     keyCheckProc.command = [configManager.conflictCheckerScript, "check-key", chord]
     keyCheckProc.running = true
   }
 
   function checkCustomGesture(fingers) {
     if (!configManager) return
+    customGestureConflict = false
+    customGestureConflictMessage = ""
     gestureCheckProc.command = [configManager.conflictCheckerScript, "check-gesture", String(fingers)]
     gestureCheckProc.running = true
   }
@@ -184,7 +202,6 @@ PopupCard {
     if (!configManager) return
     prevKeybinding = currentKeybinding
     pendingGestureApply = false
-    candidateKeybinding = chord
     currentKeybinding = chord
     applyProc.command = [
       configManager.conflictCheckerScript,
@@ -239,6 +256,35 @@ PopupCard {
     width: 0
     height: 0
 
+    // Slider drags fire onMoved per step: properties mirror live, but coalesce
+    // the file write so a drag doesn't rewrite settings.json dozens of times.
+    // (Lives in this Item: the window's default property only accepts Items.)
+    Timer {
+      id: sliderSaveTimer
+      interval: 250
+      repeat: false
+      onTriggered: root.saveToConfig()
+      // A shell exit/reload inside the debounce window must not drop the
+      // last drag: flush it here (saveToConfig guards configManager itself).
+      Component.onDestruction: if (running) root.saveToConfig()
+    }
+
+    // Escape closes the panel unless a modal owns the keyboard: the record
+    // and language modals and the conflict dialogs have their own Escape
+    // handlers; the gesture-customize modal has none, so Escape closes it
+    // before it would close the panel.
+    Shortcut {
+      sequence: "Escape"
+      enabled: root.open && !root.recordingDialogOpen && !root.keyConflictDialogOpen
+        && !root.gestureConflictDialogOpen && !root.languageDialogOpen
+      onActivated: {
+        if (root.customGesturesDialogOpen)
+          root.customGesturesDialogOpen = false
+        else
+          root.closeRequested()
+      }
+    }
+
     Process {
       id: statusProc
       stdout: StdioCollector {
@@ -250,7 +296,9 @@ PopupCard {
             root.suggestedGestureConflict = s.suggested_gesture_conflict === true
             root.suggestedGestureConflictMessage = s.suggested_gesture_conflict_message || ""
             root.keySuggestions = s.key_suggestions || []
-            if (s.applied_key !== undefined) root.currentKeybinding = s.applied_key
+            // applied_key can be "" when the bindings.lua parse finds no own
+            // bind - keep the configured value instead of blanking the UI.
+            if (s.applied_key) root.currentKeybinding = s.applied_key
             if (s.applied_gestures !== undefined) root.gesturesEnabled = s.applied_gestures
             if (s.applied_gesture_fingers !== undefined) root.gestureFingers = s.applied_gesture_fingers
           } catch(e) {}
@@ -301,22 +349,21 @@ PopupCard {
           try { res = JSON.parse(String(text || "")) } catch(e) {}
           if (res.success === true) {
             root.saveToConfig()
-            root.refreshStatus()
-          } else if (res.success === false) {
+          } else {
             // Hyprland was left untouched: don't persist a chord/gesture set
             // that was never applied - roll back and show the reason in the
-            // matching conflict dialog.
+            // matching conflict dialog. Also covers a failed parse (script
+            // crashed): treat that as "not applied" rather than success.
             if (root.pendingGestureApply) {
               root.gesturesEnabled = root.prevGesturesEnabled
               root.gestureFingers = root.prevGestureFingers
               root.suggestedGestureConflict = true
-              root.suggestedGestureConflictMessage = res.error || ""
+              root.suggestedGestureConflictMessage = res.error || "The keybinding tool did not report success."
               root.gestureConflictDialogOpen = true
             } else {
               root.currentKeybinding = root.prevKeybinding
-              root.candidateKeybinding = root.prevKeybinding
               root.suggestedKeyConflict = true
-              root.suggestedKeyConflictMessage = res.error || ""
+              root.suggestedKeyConflictMessage = res.error || "The keybinding tool did not report success."
               root.keyConflictDialogOpen = true
             }
           }
@@ -339,6 +386,10 @@ PopupCard {
   // (the card height is capped via contentHeight above).
   Column {
     id: headerCol
+    // RTL mirroring (the PopupCard root rejects attached props, so it hangs
+    // off each top-level child instead).
+    LayoutMirroring.enabled: { var _lang = root.selectedLanguage; return I18n.isRtl() }
+    LayoutMirroring.childrenInherit: true
     anchors.top: parent.top
     anchors.left: parent.left
     anchors.right: parent.right
@@ -346,11 +397,13 @@ PopupCard {
 
     // Header
     Row {
+      id: headerRow
       width: parent.width
       spacing: Style.space(14)
 
       // Header icon: sized to span the title + subtitle block
       Text {
+        id: headerIcon
         text: "\uf489"
         font.family: Style.font.family
         font.pixelSize: Math.max(Style.font.heading, Math.round(headerTextCol.implicitHeight))
@@ -387,9 +440,9 @@ PopupCard {
             Text {
               id: versionText
               anchors.centerIn: parent
-              text: "v" + (configManager && configManager.version ? configManager.version : "1.1.0")
+              text: "v" + (configManager && configManager.version ? configManager.version : "1.1.1")
               font.family: Style.font.family
-              font.pixelSize: Style.font.caption
+              font.pixelSize: Style.font.body
               font.bold: true
               color: Color.accent
             }
@@ -399,8 +452,12 @@ PopupCard {
         Text {
           text: root.tr("config_subtitle")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          // One line whenever it fits the header row (was parent.width = the
+          // narrower title-row width, so even short subtitles split in two).
+          width: Math.min(implicitWidth, headerRow.width - headerIcon.implicitWidth - Style.space(14))
+          wrapMode: Text.WordWrap
         }
       }
     }
@@ -414,11 +471,18 @@ PopupCard {
 
   Flickable {
     id: scrollArea
-    anchors.top: headerCol.bottom
-    anchors.topMargin: Style.space(10)
+    LayoutMirroring.enabled: { var _lang = root.selectedLanguage; return I18n.isRtl() }
+    LayoutMirroring.childrenInherit: true
+    // Explicit edges: header pinned above, rest fills. (anchors.fill + a top
+    // override rendered wrong here - keep the plain form.)
     anchors.left: parent.left
     anchors.right: parent.right
     anchors.bottom: parent.bottom
+    anchors.top: headerCol.bottom
+    anchors.topMargin: Style.space(10)
+    // Gentle arrival: the settings panel used to appear at full opacity.
+    opacity: root.open ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: Style.duration(150) } }
     contentHeight: contentCol.implicitHeight
     contentWidth: width
     clip: true
@@ -440,6 +504,7 @@ PopupCard {
       spacing: Style.space(5)
 
       Column {
+        width: parent.width
         spacing: Style.space(1)
         Text {
           text: root.tr("language_title")
@@ -451,13 +516,15 @@ PopupCard {
         Text {
           text: root.tr("language_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
       Button {
-        id: langSelectorBtn
+        focusable: true
         width: parent.width
         text: "🌐  " + root.languageDisplayName(root.selectedLanguage)
         fontSize: Style.font.bodySmall
@@ -494,7 +561,6 @@ PopupCard {
         spacing: Style.spacing.sm
 
         Item {
-          id: heightSliderContainer
           width: parent.width - heightPresetRow.width - Style.spacing.sm
           height: heightSlider.implicitHeight
 
@@ -510,7 +576,7 @@ PopupCard {
               var snapped = root.snapPercent(v, 50)
               if (root.panelHeightPercent !== snapped) {
                 root.panelHeightPercent = snapped
-                root.saveToConfig()
+                sliderSaveTimer.restart()
               }
               heightSlider.liveValue = snapped
             }
@@ -531,10 +597,11 @@ PopupCard {
           Repeater {
             model: [30, 50, 75, 100]
             delegate: Button {
+              focusable: true
               width: Style.space(46)
               horizontalPadding: 0
               text: modelData + "%"
-              fontSize: Style.font.caption
+              fontSize: Style.font.body
               selected: root.panelHeightPercent === modelData
               onClicked: {
                 if (root.panelHeightPercent !== modelData) {
@@ -560,6 +627,7 @@ PopupCard {
       spacing: Style.space(5)
 
       Column {
+        width: parent.width
         spacing: Style.space(1)
         Text {
           text: root.tr("panel_width", { val: root.panelWidthPercent })
@@ -571,8 +639,10 @@ PopupCard {
         Text {
           text: root.tr("panel_width_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
@@ -581,7 +651,6 @@ PopupCard {
         spacing: Style.spacing.sm
 
         Item {
-          id: widthSliderContainer
           width: parent.width - widthPresetRow.width - Style.spacing.sm
           height: widthSlider.implicitHeight
 
@@ -597,7 +666,7 @@ PopupCard {
               var snapped = root.snapPercent(v, 100)
               if (root.panelWidthPercent !== snapped) {
                 root.panelWidthPercent = snapped
-                root.saveToConfig()
+                sliderSaveTimer.restart()
               }
               widthSlider.liveValue = snapped
             }
@@ -618,10 +687,11 @@ PopupCard {
           Repeater {
             model: [50, 75, 90, 100]
             delegate: Button {
+              focusable: true
               width: Style.space(46)
               horizontalPadding: 0
               text: modelData + "%"
-              fontSize: Style.font.caption
+              fontSize: Style.font.body
               selected: root.panelWidthPercent === modelData
               onClicked: {
                 if (root.panelWidthPercent !== modelData) {
@@ -647,6 +717,7 @@ PopupCard {
       spacing: Style.space(5)
 
       Column {
+        width: parent.width
         spacing: Style.space(1)
         Text {
           text: root.tr("terminal_opacity", { val: root.overlayOpacityPercent })
@@ -658,8 +729,10 @@ PopupCard {
         Text {
           text: root.tr("terminal_opacity_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
@@ -668,7 +741,6 @@ PopupCard {
         spacing: Style.spacing.sm
 
         Item {
-          id: opacitySliderContainer
           width: parent.width - opacityPresetRow.width - Style.spacing.sm
           height: opacitySlider.implicitHeight
 
@@ -684,7 +756,7 @@ PopupCard {
               var snapped = root.snapPercent(v, 90)
               if (root.overlayOpacityPercent !== snapped) {
                 root.overlayOpacityPercent = snapped
-                root.saveToConfig()
+                sliderSaveTimer.restart()
               }
               opacitySlider.liveValue = snapped
             }
@@ -705,10 +777,11 @@ PopupCard {
           Repeater {
             model: [50, 75, 90, 100]
             delegate: Button {
+              focusable: true
               width: Style.space(46)
               horizontalPadding: 0
               text: modelData + "%"
-              fontSize: Style.font.caption
+              fontSize: Style.font.body
               selected: root.overlayOpacityPercent === modelData
               onClicked: {
                 if (root.overlayOpacityPercent !== modelData) {
@@ -734,6 +807,7 @@ PopupCard {
       spacing: Style.space(5)
 
       Column {
+        width: parent.width
         spacing: Style.space(1)
         Text {
           text: root.tr("scroll_speed", { val: root.scrollSpeed }) + " · " + root.scrollSpeedLabel(root.scrollSpeed)
@@ -745,8 +819,10 @@ PopupCard {
         Text {
           text: root.tr("scroll_speed_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
@@ -755,7 +831,6 @@ PopupCard {
         spacing: Style.spacing.sm
 
         Item {
-          id: scrollSpeedSliderContainer
           width: parent.width - scrollSpeedPresetRow.width - Style.spacing.sm
           height: scrollSpeedSlider.implicitHeight
 
@@ -771,7 +846,7 @@ PopupCard {
               var s = Math.round(Math.max(1, Math.min(5, v)))
               if (root.scrollSpeed !== s) {
                 root.scrollSpeed = s
-                root.saveToConfig()
+                sliderSaveTimer.restart()
               }
               scrollSpeedSlider.liveValue = s
             }
@@ -796,10 +871,11 @@ PopupCard {
               { key: "speed_max", val: 5 }
             ]
             delegate: Button {
+              focusable: true
               width: Style.space(62)
               horizontalPadding: 0
               text: root.tr(modelData.key)
-              fontSize: Style.font.caption
+              fontSize: Style.font.body
               selected: root.scrollSpeed === modelData.val
               onClicked: {
                 if (root.scrollSpeed !== modelData.val) {
@@ -825,6 +901,7 @@ PopupCard {
       spacing: Style.space(5)
 
       Column {
+        width: parent.width
         spacing: Style.space(1)
         Text {
           text: root.tr("tabs_position")
@@ -836,8 +913,10 @@ PopupCard {
         Text {
           text: root.tr("tabs_position_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
@@ -845,6 +924,7 @@ PopupCard {
         width: parent.width
         spacing: Style.spacing.sm
         Button {
+          focusable: true
           width: Math.floor((parent.width - Style.spacing.sm) / 2)
           text: root.tr("tabs_bottom")
           selected: root.tabsPosition === "bottom"
@@ -856,6 +936,7 @@ PopupCard {
           }
         }
         Button {
+          focusable: true
           width: Math.floor((parent.width - Style.spacing.sm) / 2)
           text: root.tr("tabs_top")
           selected: root.tabsPosition === "top"
@@ -881,6 +962,7 @@ PopupCard {
       spacing: Style.space(5)
 
       Column {
+        width: parent.width
         spacing: Style.space(1)
         Text {
           text: root.tr("panel_alignment")
@@ -892,8 +974,10 @@ PopupCard {
         Text {
           text: root.tr("panel_alignment_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
@@ -901,6 +985,7 @@ PopupCard {
         width: parent.width
         spacing: Style.spacing.sm
         Button {
+          focusable: true
           width: Math.floor((parent.width - 2 * Style.spacing.sm) / 3)
           text: root.tr("align_left")
           selected: root.panelAlignment === "left"
@@ -912,6 +997,7 @@ PopupCard {
           }
         }
         Button {
+          focusable: true
           width: Math.floor((parent.width - 2 * Style.spacing.sm) / 3)
           text: root.tr("align_center")
           selected: root.panelAlignment === "center"
@@ -923,6 +1009,7 @@ PopupCard {
           }
         }
         Button {
+          focusable: true
           width: Math.floor((parent.width - 2 * Style.spacing.sm) / 3)
           text: root.tr("align_right")
           selected: root.panelAlignment === "right"
@@ -948,6 +1035,7 @@ PopupCard {
       spacing: Style.space(5)
 
       Column {
+        width: parent.width
         spacing: Style.space(1)
         Text {
           text: root.tr("keybinding_title")
@@ -959,8 +1047,10 @@ PopupCard {
         Text {
           text: root.tr("keybinding_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
@@ -975,7 +1065,7 @@ PopupCard {
 
         // Suggested Keybinding button
         Button {
-          id: applySuggestedKeyBtn
+          focusable: true
           width: keybindBtnRow.actionBtnW
           readonly property bool isSuggestedAssigned: root.currentKeybinding === "CTRL + SPACE"
           text: isSuggestedAssigned ? root.tr("assigned_key", { chord: "CTRL + SPACE" }) : root.tr("apply_suggested_key")
@@ -998,6 +1088,7 @@ PopupCard {
 
         // Record Custom Keybinding button
         Button {
+          focusable: true
           width: keybindBtnRow.actionBtnW
           readonly property bool isCustomAssigned: !!root.currentKeybinding && root.currentKeybinding !== "CTRL + SPACE"
           text: isCustomAssigned ? root.tr("assigned_key", { chord: root.currentKeybinding }) : root.tr("record_custom_key")
@@ -1010,6 +1101,7 @@ PopupCard {
 
         // Remove shortcut button
         Button {
+          focusable: true
           visible: !!root.currentKeybinding
           width: Style.space(38)
           iconText: "\uf1f8"
@@ -1032,6 +1124,7 @@ PopupCard {
       spacing: Style.space(5)
 
       Column {
+        width: parent.width
         spacing: Style.space(1)
         Text {
           text: root.tr("gestures_title")
@@ -1043,8 +1136,10 @@ PopupCard {
         Text {
           text: root.tr("gestures_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
@@ -1059,7 +1154,7 @@ PopupCard {
 
         // Suggested Gestures button
         Button {
-          id: applySuggestedGestBtn
+          focusable: true
           width: gesturesBtnRow.actionBtnW
           readonly property bool isSuggestedGestAssigned: root.gesturesEnabled && root.gestureFingers === 3
           text: isSuggestedGestAssigned ? root.tr("assigned_gestures", { fingers: "3" }) : root.tr("apply_suggested_gestures")
@@ -1082,6 +1177,7 @@ PopupCard {
 
         // Custom Gestures button
         Button {
+          focusable: true
           width: gesturesBtnRow.actionBtnW
           readonly property bool isCustomGestAssigned: root.gesturesEnabled && root.gestureFingers !== 3
           text: isCustomGestAssigned ? root.tr("assigned_gestures", { fingers: root.gestureFingers }) : root.tr("custom_gestures")
@@ -1098,6 +1194,7 @@ PopupCard {
 
         // Remove gestures button
         Button {
+          focusable: true
           visible: root.gesturesEnabled
           width: Style.space(38)
           iconText: "\uf1f8"
@@ -1137,8 +1234,10 @@ PopupCard {
         Text {
           text: root.tr("autohide_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
       }
 
@@ -1176,14 +1275,18 @@ PopupCard {
       Text {
         text: root.tr("resize_desc_keys", { inc: "CTRL + SHIFT + +", dec: "CTRL + SHIFT + -" })
         font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        color: Color.muted
+        font.pixelSize: Style.font.body
+        color: root.secondaryText
+        width: parent.width
+        wrapMode: Text.WordWrap
       }
       Text {
         text: root.tr("resize_desc_drag")
         font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        color: Color.muted
+        font.pixelSize: Style.font.body
+        color: root.secondaryText
+        width: parent.width
+        wrapMode: Text.WordWrap
       }
     }
   }
@@ -1193,8 +1296,9 @@ PopupCard {
   // MODAL 1: Record Custom Keybinding Dialog with Automatic Conflict Resolving
   // =========================================================================
   Rectangle {
-    id: recordModalScrim
     visible: root.recordingDialogOpen
+    LayoutMirroring.enabled: { var _lang = root.selectedLanguage; return I18n.isRtl() }
+    LayoutMirroring.childrenInherit: true
     anchors.fill: parent
     color: Qt.rgba(0, 0, 0, 0.7)
     radius: Style.cornerRadius
@@ -1207,7 +1311,6 @@ PopupCard {
 
     // Modal Card
     Rectangle {
-      id: recordCard
       width: parent.width - Style.space(32)
       height: recordCol.implicitHeight + Style.space(32)
       anchors.centerIn: parent
@@ -1314,7 +1417,7 @@ PopupCard {
               font.family: Style.font.family
               font.pixelSize: root.recordedChord ? Style.font.heading : Style.font.body
               font.bold: !!root.recordedChord
-              color: root.recordedChord ? Color.foreground : Color.muted
+              color: root.recordedChord ? Color.foreground : root.secondaryText
               anchors.verticalCenter: parent.verticalCenter
             }
           }
@@ -1339,7 +1442,7 @@ PopupCard {
               text: root.recordedConflict ? "⚠" : "✓"
               font.family: Style.font.family
               font.pixelSize: Style.font.body
-              color: root.recordedConflict ? Color.urgent : Color.accent
+              color: root.recordedConflict ? root.errorText : Color.accent
               anchors.verticalCenter: parent.verticalCenter
             }
 
@@ -1349,9 +1452,9 @@ PopupCard {
               text: root.isCheckingRecordedKey ? root.tr("modal_record_verifying") : (root.recordedConflict ? root.recordedConflictMessage : root.tr("modal_record_available", { chord: root.recordedChord }))
               textFormat: Text.PlainText
               font.family: Style.font.family
-              font.pixelSize: Style.font.caption
+              font.pixelSize: Style.font.body
               wrapMode: Text.WordWrap
-              color: root.recordedConflict ? Color.urgent : Color.foreground
+              color: root.recordedConflict ? root.errorText : Color.foreground
               anchors.verticalCenter: parent.verticalCenter
             }
           }
@@ -1366,9 +1469,11 @@ PopupCard {
           Text {
             text: root.tr("modal_record_alternatives")
             font.family: Style.font.family
-            font.pixelSize: Style.font.caption
+            font.pixelSize: Style.font.body
             font.bold: true
             color: Color.foreground
+            width: parent.width
+            wrapMode: Text.WordWrap
           }
 
           Row {
@@ -1376,8 +1481,9 @@ PopupCard {
             Repeater {
               model: root.recordedSuggestions
               delegate: Button {
+                focusable: true
                 text: root.tr("modal_record_use_alt", { chord: modelData })
-                fontSize: Style.font.caption
+                fontSize: Style.font.body
                 tooltipText: root.tr("tip_select_alt", { chord: modelData })
                 onClicked: {
                   root.recordedChord = modelData
@@ -1397,14 +1503,17 @@ PopupCard {
           Text {
             text: root.tr("modal_record_ownership")
             font.family: Style.font.family
-            font.pixelSize: Style.font.caption
-            color: Color.muted
+            font.pixelSize: Style.font.body
+            color: root.secondaryText
+            width: parent.width
+            wrapMode: Text.WordWrap
             anchors.verticalCenter: parent.verticalCenter
           }
 
           Button {
+            focusable: true
             text: root.tr("modal_record_override")
-            fontSize: Style.font.caption
+            fontSize: Style.font.body
             tooltipText: root.tr("tip_unbind_assign")
             onClicked: {
               root.applyKeybindingDirectly(root.recordedChord, true)
@@ -1419,13 +1528,14 @@ PopupCard {
           spacing: Style.spacing.sm
 
           Button {
-            id: recCancelBtn
+            focusable: true
             width: Math.max(recApplyBtn.implicitWidth, Style.space(120))
             text: root.tr("cancel")
             onClicked: root.recordingDialogOpen = false
           }
 
           Button {
+            focusable: true
             id: recApplyBtn
             width: Math.max(implicitWidth, Style.space(120))
             text: root.tr("modal_record_apply")
@@ -1446,8 +1556,9 @@ PopupCard {
   // MODAL 2: Custom Gestures Dialog
   // =========================================================================
   Rectangle {
-    id: customGesturesModalScrim
     visible: root.customGesturesDialogOpen
+    LayoutMirroring.enabled: { var _lang = root.selectedLanguage; return I18n.isRtl() }
+    LayoutMirroring.childrenInherit: true
     anchors.fill: parent
     color: Qt.rgba(0, 0, 0, 0.7)
     radius: Style.cornerRadius
@@ -1486,7 +1597,9 @@ PopupCard {
           text: root.tr("modal_gestures_subtitle")
           font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
-          color: Color.muted
+          color: root.secondaryText
+          width: parent.width
+          wrapMode: Text.WordWrap
         }
 
         Row {
@@ -1494,6 +1607,7 @@ PopupCard {
           spacing: Style.spacing.sm
 
           Button {
+            focusable: true
             width: Math.floor((parent.width - Style.spacing.sm) / 2)
             text: root.tr("modal_gestures_3_fingers")
             selected: root.candidateGestureFingers === 3
@@ -1504,6 +1618,7 @@ PopupCard {
           }
 
           Button {
+            focusable: true
             width: Math.floor((parent.width - Style.spacing.sm) / 2)
             text: root.tr("modal_gestures_4_fingers")
             selected: root.candidateGestureFingers === 4
@@ -1532,7 +1647,7 @@ PopupCard {
               text: root.customGestureConflict ? "⚠" : "✓"
               font.family: Style.font.family
               font.pixelSize: Style.font.body
-              color: root.customGestureConflict ? Color.urgent : Color.accent
+              color: root.customGestureConflict ? root.errorText : Color.accent
               anchors.verticalCenter: parent.verticalCenter
             }
 
@@ -1542,9 +1657,9 @@ PopupCard {
               text: root.customGestureConflict ? root.customGestureConflictMessage : root.tr("modal_gestures_available", { fingers: root.candidateGestureFingers })
               textFormat: Text.PlainText
               font.family: Style.font.family
-              font.pixelSize: Style.font.caption
+              font.pixelSize: Style.font.body
               wrapMode: Text.WordWrap
-              color: root.customGestureConflict ? Color.urgent : Color.foreground
+              color: root.customGestureConflict ? root.errorText : Color.foreground
               anchors.verticalCenter: parent.verticalCenter
             }
           }
@@ -1556,16 +1671,17 @@ PopupCard {
           spacing: Style.spacing.sm
 
           Button {
-            id: gestCancelBtn
+            focusable: true
             width: Math.max(gestApplyBtn.implicitWidth, Style.space(120))
             text: root.tr("cancel")
             onClicked: root.customGesturesDialogOpen = false
           }
 
           Button {
+            focusable: true
             visible: root.customGestureConflict
             text: root.tr("modal_gestures_replace")
-            fontSize: Style.font.caption
+            fontSize: Style.font.body
             tooltipText: root.tr("tip_disable_gesture_assign", { fingers: root.candidateGestureFingers })
             onClicked: {
               root.applyGesturesDirectly(true, root.candidateGestureFingers, true)
@@ -1574,6 +1690,7 @@ PopupCard {
           }
 
           Button {
+            focusable: true
             id: gestApplyBtn
             width: Math.max(implicitWidth, Style.space(120))
             visible: !root.customGestureConflict
@@ -1604,6 +1721,7 @@ PopupCard {
 
     // Option 1: Replace existing keybinding
     Button {
+      focusable: true
       width: parent.width
       text: root.tr("modal_conflict_key_replace")
       selected: true
@@ -1616,6 +1734,7 @@ PopupCard {
 
     // Option 2: Record a different keybinding
     Button {
+      focusable: true
       width: parent.width
       text: root.tr("modal_conflict_key_choose_diff")
       tooltipText: root.tr("tip_conflict_record_alt")
@@ -1632,15 +1751,16 @@ PopupCard {
       Text {
         text: root.tr("modal_conflict_key_alternatives")
         font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        color: Color.muted
+        font.pixelSize: Style.font.body
+        color: root.secondaryText
         anchors.verticalCenter: parent.verticalCenter
       }
       Repeater {
         model: root.keySuggestions
         delegate: Button {
+          focusable: true
           text: root.tr("modal_conflict_key_assign", { chord: modelData })
-          fontSize: Style.font.caption
+          fontSize: Style.font.body
           tooltipText: root.tr("tip_use_candidate", { chord: modelData })
           onClicked: {
             root.keyConflictDialogOpen = false
@@ -1664,6 +1784,7 @@ PopupCard {
 
     // Option 1: Replace existing gesture
     Button {
+      focusable: true
       width: parent.width
       text: root.tr("modal_conflict_gest_replace")
       selected: true
@@ -1676,6 +1797,7 @@ PopupCard {
 
     // Option 2: Choose 4-finger gestures
     Button {
+      focusable: true
       width: parent.width
       text: root.tr("modal_conflict_gest_4finger")
       tooltipText: root.tr("tip_conflict_custom_gestures")
@@ -1692,8 +1814,9 @@ PopupCard {
   // MODAL 5: Language Selection Dialog
   // =========================================================================
   Rectangle {
-    id: languageModalScrim
     visible: root.languageDialogOpen
+    LayoutMirroring.enabled: { var _lang = root.selectedLanguage; return I18n.isRtl() }
+    LayoutMirroring.childrenInherit: true
     anchors.fill: parent
     color: Qt.rgba(0, 0, 0, 0.7)
     radius: Style.cornerRadius
@@ -1753,8 +1876,8 @@ PopupCard {
         Text {
           text: root.tr("language_desc")
           font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          color: Color.muted
+          font.pixelSize: Style.font.body
+          color: root.secondaryText
           width: parent.width
           wrapMode: Text.WordWrap
         }
@@ -1771,6 +1894,7 @@ PopupCard {
             model: root.languageList
 
             delegate: Button {
+              focusable: true
               width: langListView.width
               selected: root.selectedLanguage === modelData.code
               text: (root.selectedLanguage === modelData.code ? "✓  " : "    ") + (modelData.code === "" ? root.tr("lang_system") : modelData.label)
@@ -1791,6 +1915,7 @@ PopupCard {
           spacing: Style.spacing.sm
 
           Button {
+            focusable: true
             text: root.tr("cancel")
             onClicked: root.languageDialogOpen = false
           }
