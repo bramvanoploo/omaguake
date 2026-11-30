@@ -166,4 +166,8 @@ out = b"".join(
 assert out == b"\x1b[" + b"1" * 100 + b"9m", out
 print("ok   oversized csi ends at final byte")
 
-sys.exit(1 if failures else 0)
+# Module-level so `unittest discover scripts` can import this script without
+# tripping over SystemExit; the checks above still run (and their assert
+# failures still surface as import errors, failing discovery as intended).
+if __name__ == "__main__":
+    sys.exit(1 if failures else 0)
