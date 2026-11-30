@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -9,14 +8,14 @@ Item {
   id: root
 
   property string tabId: ""
-  property string currentTitle: "bash"
   property bool activeTab: false
 
   property string lastCommand: ""
 
   signal titleUpdated(string newTitle)
   signal commandUpdated(string commandText)
-  signal processExited(int exitCode)
+  // QMLTermSession.finished carries no exit status; there is no code to pass.
+  signal processExited()
 
   signal newTabRequested()
   signal closeTabRequested()
@@ -36,17 +35,10 @@ Item {
   signal decreaseHeightRequested()
 
   property string toggleKeybinding: ""
-  property string schemeName: "Omaguake"
   property real cardOpacity: 1.0
 
   onCardOpacityChanged: {
-    root.reloadColorScheme(root.schemeName)
-  }
-
-  onSchemeNameChanged: {
-    if (terminal && schemeName.length > 0) {
-      root.reloadColorScheme(schemeName)
-    }
+    root.reloadColorScheme()
   }
 
 
@@ -55,6 +47,80 @@ Item {
       paneQueryProc.command = [root.pluginDir + "/scripts/session-manager.py", "query", "omaguake_tab_" + (root.tabId || "1")]
       paneQueryProc.running = true
     }
+  }
+
+  // The key chord chain is exposed as a function: qmltest key event delivery
+  // is broken in this Qt build (events arrive with key 0), so tests call this
+  // directly with a plain {key, modifiers, accepted} object.
+  function handleTerminalKey(event) {
+      if (root.toggleKeybinding && root.matchChord(event, root.toggleKeybinding)) {
+        root.toggleRequested()
+        event.accepted = true
+        return
+      }
+
+      var isCopy = root.checkIsCopy(event)
+      var isPaste = root.checkIsPaste(event)
+
+      if (isCopy) {
+        terminal.copyClipboard()
+        var sessionName = "omaguake_tab_" + (root.tabId || "1")
+        Quickshell.execDetached([
+          "tmux", "-L", "omaguake", "send-keys", "-t", sessionName,
+          "-X", "copy-pipe-no-clear", "wl-copy"
+        ])
+        event.accepted = true
+        return
+      } else if (isPaste) {
+        root.doPaste()
+        event.accepted = true
+        return
+      }
+
+      // Tab Management & Panel Height Shortcuts
+      if (event.modifiers & Qt.ControlModifier) {
+        if (!(event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {
+          if (event.modifiers & Qt.ShiftModifier) {
+            if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
+              root.increaseHeightRequested()
+              event.accepted = true
+              return
+            } else if (event.key === Qt.Key_Minus || event.key === Qt.Key_Underscore) {
+              root.decreaseHeightRequested()
+              event.accepted = true
+              return
+            } else if (event.key === Qt.Key_T) {
+              root.newTabRequested()
+              event.accepted = true
+              return
+            } else if (event.key === Qt.Key_W) {
+              root.closeTabRequested()
+              event.accepted = true
+              return
+            }
+          }
+          // Plain Ctrl+W / Ctrl+T are readline bindings (delete word,
+          // transpose chars): pass them to the shell instead of killing tabs.
+          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+            if (event.modifiers & Qt.ShiftModifier || event.key === Qt.Key_Backtab) {
+              root.previousTabRequested()
+            } else {
+              root.nextTabRequested()
+            }
+            event.accepted = true
+            return
+          } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && !(event.modifiers & Qt.ShiftModifier)) {
+            var tabNum = (event.key - Qt.Key_1) + 1
+            root.switchTabNumberRequested(tabNum)
+            event.accepted = true
+            return
+          }
+        }
+      }
+
+      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+        immediateQueryTimer.restart()
+      }
   }
 
   Process {
@@ -196,15 +262,25 @@ Item {
     return false
   }
 
+  // Shared shape for the standard fallback chords: [modifier mask, key].
+  function matchesAny(event, pairs) {
+    for (var i = 0; i < pairs.length; i++) {
+      if ((event.modifiers & pairs[i][0]) === pairs[i][0] && event.key === pairs[i][1])
+        return true
+    }
+    return false
+  }
+
   function checkIsCopy(event) {
     if (clipboardBinds && clipboardBinds.copy && matchKeyBind(event, clipboardBinds.copy)) {
       return true
     }
     // Standard terminal fallbacks: Super+C, Ctrl+Shift+C, Ctrl+Insert
-    if ((event.modifiers & Qt.MetaModifier) && event.key === Qt.Key_C) return true
-    if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_C) return true
-    if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_Insert) return true
-    return false
+    return matchesAny(event, [
+      [Qt.MetaModifier, Qt.Key_C],
+      [Qt.ControlModifier | Qt.ShiftModifier, Qt.Key_C],
+      [Qt.ControlModifier, Qt.Key_Insert]
+    ])
   }
 
   function checkIsPaste(event) {
@@ -212,10 +288,11 @@ Item {
       return true
     }
     // Standard terminal fallbacks: Super+V, Ctrl+Shift+V, Shift+Insert
-    if ((event.modifiers & Qt.MetaModifier) && event.key === Qt.Key_V) return true
-    if ((event.modifiers & Qt.ControlModifier) && (event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_V) return true
-    if ((event.modifiers & Qt.ShiftModifier) && event.key === Qt.Key_Insert) return true
-    return false
+    return matchesAny(event, [
+      [Qt.MetaModifier, Qt.Key_V],
+      [Qt.ControlModifier | Qt.ShiftModifier, Qt.Key_V],
+      [Qt.ShiftModifier, Qt.Key_Insert]
+    ])
   }
 
   Process {
@@ -255,7 +332,7 @@ Item {
     }
   }
 
-  property string pluginDir: String(Qt.resolvedUrl(".")).replace("file://", "").replace(/\/$/, "")
+  readonly property string pluginDir: String(Qt.resolvedUrl(".")).replace("file://", "").replace(/\/$/, "")
 
   // Clicks that land on the decorative margin strips must behave like clicks
   // inside the terminal: return keyboard focus to the terminal and leave tmux
@@ -277,6 +354,7 @@ Item {
 
   Rectangle {
     id: leftMarginStrip
+    objectName: "leftMarginStrip"
     anchors.left: parent.left
     anchors.top: parent.top
     anchors.bottom: parent.bottom
@@ -323,7 +401,8 @@ Item {
     font.family: (Style.resolvedFontFamily && Style.resolvedFontFamily !== "monospace")
       ? Style.resolvedFontFamily
       : "JetBrainsMono Nerd Font"
-    font.pointSize: 10
+    // Follow the shell's base font size instead of a hardcoded 10pt.
+    font.pointSize: Math.max(8, Math.round(10 * Style.fontScale))
 
     session: QMLTermSession {
       id: termSession
@@ -331,81 +410,12 @@ Item {
 
       onFinished: {
         if (!root._destroying) {
-          root.processExited(0)
+          root.processExited()
         }
       }
     }
 
-    Keys.onPressed: function(event) {
-      if (root.toggleKeybinding && root.matchChord(event, root.toggleKeybinding)) {
-        root.toggleRequested()
-        event.accepted = true
-        return
-      }
-
-      var isCopy = root.checkIsCopy(event)
-      var isPaste = root.checkIsPaste(event)
-
-      if (isCopy) {
-        terminal.copyClipboard()
-        var sessionName = "omaguake_tab_" + (root.tabId || "1")
-        Quickshell.execDetached([
-          "tmux", "-L", "omaguake", "send-keys", "-t", sessionName,
-          "-X", "copy-pipe-no-clear", "wl-copy"
-        ])
-        event.accepted = true
-        return
-      } else if (isPaste) {
-        root.doPaste()
-        event.accepted = true
-        return
-      }
-
-      // Tab Management & Panel Height Shortcuts
-      if (event.modifiers & Qt.ControlModifier) {
-        if (!(event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {
-          if (event.modifiers & Qt.ShiftModifier) {
-            if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
-              root.increaseHeightRequested()
-              event.accepted = true
-              return
-            } else if (event.key === Qt.Key_Minus || event.key === Qt.Key_Underscore) {
-              root.decreaseHeightRequested()
-              event.accepted = true
-              return
-            } else if (event.key === Qt.Key_T) {
-              root.newTabRequested()
-              event.accepted = true
-              return
-            } else if (event.key === Qt.Key_W) {
-              root.closeTabRequested()
-              event.accepted = true
-              return
-            }
-          }
-          // Plain Ctrl+W / Ctrl+T are readline bindings (delete word,
-          // transpose chars): pass them to the shell instead of killing tabs.
-          if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-            if (event.modifiers & Qt.ShiftModifier || event.key === Qt.Key_Backtab) {
-              root.previousTabRequested()
-            } else {
-              root.nextTabRequested()
-            }
-            event.accepted = true
-            return
-          } else if (event.key >= Qt.Key_1 && event.key <= Qt.Key_9 && !(event.modifiers & Qt.ShiftModifier)) {
-            var tabNum = (event.key - Qt.Key_1) + 1
-            root.switchTabNumberRequested(tabNum)
-            event.accepted = true
-            return
-          }
-        }
-      }
-
-      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-        immediateQueryTimer.restart()
-      }
-    }
+    Keys.onPressed: function(event) { root.handleTerminalKey(event) }
 
     Component.onCompleted: {
       var wrapperScript = root.pluginDir + "/scripts/tmux-session.sh"
@@ -420,7 +430,7 @@ Item {
         termSession.setArgs([sessionName, "attach"])
       }
       termSession.startShellProgram()
-      root.reloadColorScheme(root.schemeName)
+      root.reloadColorScheme()
       immediateQueryTimer.restart()
       if (root.activeTab) {
         root.refreshTerminal()
@@ -468,10 +478,10 @@ Item {
     }
   }
 
-  function reloadColorScheme(newScheme) {
-    if (newScheme && newScheme.length > 0) {
-      root.schemeName = newScheme
-    }
+  // Re-applies the live theme palette to the terminal. The palette itself
+  // arrives via OSC 4/10/11 bytes written to the pty by sync-theme.py; this
+  // covers the qmltermwidget-level colors (background/foreground/cursor).
+  function reloadColorScheme() {
     if (terminal) {
       if (typeof terminal.setBackgroundColor === "function" && Color.background) {
         terminal.setBackgroundColor(Color.background)
@@ -511,7 +521,7 @@ Item {
     interval: 50
     repeat: false
     onTriggered: {
-      root.reloadColorScheme(root.schemeName)
+      root.reloadColorScheme()
     }
   }
 
@@ -522,6 +532,7 @@ Item {
   onActiveTabChanged: {
     if (activeTab) {
       refreshTerminal()
+      refreshTimer.count = 0
       refreshTimer.restart()
       Qt.callLater(function() { root.focusTerminal() })
     }
@@ -530,6 +541,7 @@ Item {
   onVisibleChanged: {
     if (visible && activeTab) {
       refreshTerminal()
+      refreshTimer.count = 0
       refreshTimer.restart()
       Qt.callLater(function() { root.focusTerminal() })
     }

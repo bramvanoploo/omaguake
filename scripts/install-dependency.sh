@@ -33,9 +33,21 @@ if pacman -Q qmltermwidget >/dev/null 2>&1; then
 
   sleep 0.5
 
+  # If the shell restart above was skipped or didn't recreate the bar, the
+  # old instance would stay stuck in "installing" state - mirror the
+  # failure branch and reset it explicitly.
+  if command -v omarchy-shell >/dev/null 2>&1; then
+    omarchy-shell omaguake.bar resetInstallState 2>/dev/null || true
+  fi
+
   # Automatically show OmaGuake overlay
   if command -v omarchy-shell >/dev/null 2>&1; then
     omarchy-shell shell summon bramvanoploo.omaguake 2>/dev/null || omarchy-shell bramvanoploo.omaguake show 2>/dev/null || true
+  fi
+
+  # Peak-end: confirm the install on the summoned overlay (Overlay.qml toast).
+  if command -v omarchy-shell >/dev/null 2>&1; then
+    omarchy-shell bramvanoploo.omaguake installDone 2>/dev/null || true
   fi
 else
   # User closed or cancelled installation without installing qmltermwidget

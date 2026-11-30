@@ -96,5 +96,70 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertIn('hl.bind("CTRL + GRAVE"', text)
 
 
+class TestEnsureBlurRule(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.lua = pathlib.Path(self.tmp.name) / "bindings.lua"
+        patchers = [
+            mock.patch.object(cc, "BINDINGS_LUA", self.lua),
+            mock.patch.object(cc.subprocess, "run", lambda *a, **k: None),  # hyprctl reload
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_creates_block_and_keeps_user_content(self):
+        self.lua.write_text('hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n')
+        res = cc.ensure_blur_rule()
+        self.assertTrue(res["success"], res)
+        self.assertTrue(res["changed"])
+        text = self.lua.read_text()
+        self.assertIn(cc.BLUR_RULE, text)
+        self.assertIn('hl.bind("SUPER + RETURN"', text)
+        self.assertEqual(text.count("-- BEGIN bramvanoploo.omaguake"), 1)
+
+    def test_idempotent(self):
+        self.lua.write_text("x\n")
+        cc.ensure_blur_rule()
+        res = cc.ensure_blur_rule()
+        self.assertTrue(res["success"])
+        self.assertFalse(res["changed"])
+        self.assertEqual(self.lua.read_text().count(cc.BLUR_RULE), 1)
+
+    def test_old_block_without_blur_gains_it_and_keeps_bind(self):
+        # Blocks written before the blur rule existed: only the bind line.
+        self.lua.write_text(
+            "-- user stuff\n"
+            "-- BEGIN bramvanoploo.omaguake\n"
+            'hl.bind("CTRL + SPACE", hl.dsp.global("bramvanoploo.omaguake:toggle"), { dont_inhibit = true })\n'
+            "-- OmaGuake Gestures: 3-finger swipe down to show, swipe up to hide\n"
+            "-- END bramvanoploo.omaguake\n"
+        )
+        res = cc.ensure_blur_rule()
+        self.assertTrue(res["success"], res)
+        self.assertTrue(res["changed"])
+        text = self.lua.read_text()
+        self.assertIn(cc.BLUR_RULE, text)
+        self.assertIn('hl.bind("CTRL + SPACE"', text)
+        self.assertIn("-- OmaGuake Gestures:", text)
+        self.assertEqual(text.count("-- BEGIN bramvanoploo.omaguake"), 1)
+
+    def test_hand_edited_block_is_refused_untouched(self):
+        # A bind hand-wrapped across lines: continuation lines match none of
+        # the generated prefixes. Rewriting would drop them and break every
+        # keybind in the file on reload, so refuse and leave the file alone.
+        src = (
+            "-- BEGIN bramvanoploo.omaguake\n"
+            'hl.bind("CTRL + SPACE",\n'
+            '    hl.dsp.global("bramvanoploo.omaguake:toggle"))\n'
+            "-- END bramvanoploo.omaguake\n"
+        )
+        self.lua.write_text(src)
+        res = cc.ensure_blur_rule()
+        self.assertFalse(res["success"], res)
+        self.assertEqual(self.lua.read_text(), src)
+
+
 if __name__ == "__main__":
     unittest.main()

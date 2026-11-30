@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Layouts
 import Quickshell
 import Quickshell.Wayland
 import Quickshell.Hyprland
@@ -15,7 +14,6 @@ Item {
   // Injected by omarchy-shell host
   property var shell: null
 
-  property string omarchyPath: Quickshell.env("OMARCHY_PATH") || "/usr/share/omarchy"
   readonly property string pluginDir: String(Qt.resolvedUrl(".")).replace("file://", "").replace(/\/$/, "")
 
   readonly property string barPosition: (root.shell && root.shell.bar && root.shell.bar.position)
@@ -82,8 +80,21 @@ Item {
   property int nextTabId: 1
   property var tabs: []
 
-  property string terminalIcon: "\uf489"
-  property string currentSchemeName: "Omaguake"
+  readonly property string terminalIcon: "\uf489"
+
+  // Text-role contrast variants (muted/urgent tokens fail WCAG AA as text on
+  // flat themes; see SettingsOverlay.qml for the measured ratios).
+  readonly property color secondaryText: Util.alpha(Color.foreground, 0.72)
+  readonly property color errorText: Qt.lighter(Color.urgent, 1.6)
+
+  // RTL languages mirror the tab strip and card chrome (config.language is a
+  // binding dependency: re-evaluates when the language changes).
+  LayoutMirroring.enabled: { var _lang = config.language; return I18n.isRtl() }
+  LayoutMirroring.childrenInherit: true
+
+  // Peak-end: after a dependency install the overlay confirms with a toast.
+  property bool installDone: false
+  function flashInstallDone(): void { installDone = true; installToastTimer.restart() }
   property var currentClipboardBinds: ({
     copy: [{ modmask: 64, key: "C" }],
     paste: [{ modmask: 64, key: "V" }]
@@ -106,8 +117,30 @@ Item {
       if (!root._destroying && !omarchyThemeWatcher.running && root._watcherRestarts < 5) {
         root._watcherRestarts += 1
         omarchyThemeWatcher.running = true
+        watcherHealTimer.restart()
       }
     }
+  }
+
+  // Refund the restart budget for watchers that survive: the cap should
+  // only stop crash loops (death inside the heal window), not five
+  // legitimate inotifywait exits spread across a long session.
+  Timer {
+    id: watcherHealTimer
+    interval: 30000
+    repeat: false
+    onTriggered: {
+      if (omarchyThemeWatcher.running)
+        root._watcherRestarts = 0
+    }
+  }
+
+  // Auto-hide the install confirmation toast.
+  Timer {
+    id: installToastTimer
+    interval: 3000
+    repeat: false
+    onTriggered: root.installDone = false
   }
 
   // Active inotifywait process monitoring Omarchy current directory across directory swaps
@@ -251,7 +284,6 @@ Item {
     QtObject {
       property int tabId
       property string title
-      property string shellName
       property string cwd
       property string lastCommand
       property var termItem
@@ -282,7 +314,6 @@ Item {
     }
     var term = comp.createObject(terminalArea, {
       tabId: String(newId),
-      schemeName: root.currentSchemeName,
       clipboardBinds: root.currentClipboardBinds,
       toggleKeybinding: config.keybinding || "",
       cardOpacity: container.cardOpacity,
@@ -302,7 +333,7 @@ Item {
     term.commandUpdated.connect(function(cmdText) {
       root.updateLastCommandById(newId, cmdText)
     })
-    term.processExited.connect(function(code) {
+    term.processExited.connect(function() {
       // A process exit during plugin/shell teardown is qmltermwidget killing
       // the tmux attach client, not the pane closing; killing the tmux
       // session here would destroy persisted tabs on every reload.
@@ -337,7 +368,6 @@ Item {
     var rec = tabRecord.createObject(root)
     rec.tabId = newId
     rec.title = (tabs.length + 1) + ": ~"
-    rec.shellName = "bash"
     rec.cwd = "~"
     rec.lastCommand = ""
     rec.termItem = term
@@ -349,12 +379,12 @@ Item {
     root.updateTerminalVisibility()
 
     if (term && typeof term.reloadColorScheme === "function") {
-      term.reloadColorScheme(root.currentSchemeName)
+      term.reloadColorScheme()
     }
 
     Qt.callLater(function() {
       if (term && typeof term.reloadColorScheme === "function") {
-        term.reloadColorScheme(root.currentSchemeName)
+        term.reloadColorScheme()
       }
       root.refreshActiveTerminal()
       tabsFlick.contentX = Math.max(0, tabsRow.width - tabsFlick.width)
@@ -391,12 +421,16 @@ Item {
       tabs = []
       root.hide()
       root.createTab()
+      if (tabToClose) Qt.callLater(function() { tabToClose.destroy() })
       return
     }
 
     var newTabs = tabs.slice()
     newTabs.splice(index, 1)
     tabs = newTabs
+    // The tab record is a QObject parented to root: destroy it once the tab
+    // model has been replaced, or every closed tab leaks one object.
+    if (tabToClose) Qt.callLater(function() { tabToClose.destroy() })
     if (currentTabIndex >= tabs.length) {
       currentTabIndex = tabs.length - 1
     }
@@ -434,7 +468,6 @@ Item {
           return
         }
         tab.cwd = cwd
-        tab.shellName = cwd
         tab.title = displayTitle
         return
       }
@@ -464,7 +497,7 @@ Item {
     target: root
     property: "slideProgress"
     to: 1.0
-    duration: 250
+    duration: Style.duration(250)
     easing.type: Easing.OutCubic
     onFinished: {
       if (root.opened) {
@@ -479,8 +512,10 @@ Item {
     target: root
     property: "slideProgress"
     to: 0.0
-    duration: 250
-    easing.type: Easing.OutCubic
+    // Exit accelerates (ease-in); entry decelerates. Style.duration(0) when
+    // the shell's animation toggle is off.
+    duration: Style.duration(250)
+    easing.type: Easing.InCubic
     onFinished: {
       root.opened = false
       root.blurActive = false
@@ -514,12 +549,16 @@ Item {
     onPressed: root.hide()
   }
 
+  // Single range clamp for live-edited panel percents (key steps, edge drags,
+  // and the layout bindings all share the 20..100 contract).
+  function clampPct(v) { return Math.max(20, Math.min(100, v)) }
+
   function adjustHeightPercent(delta) {
     if (!root.opened) return
     var current = config.heightPercent !== undefined ? config.heightPercent : 50
     // Keep the 5% step but preserve fractional values left by edge dragging
     // (rounding to the 5-grid here would visibly snap a finely dragged panel).
-    var next = Math.max(20, Math.min(100, Math.round((current + delta) * 10) / 10))
+    var next = root.clampPct(Math.round((current + delta) * 10) / 10)
     if (next !== current) {
       config.saveSettings({ heightPercent: next })
       Qt.callLater(function() { root.refreshActiveTerminal() })
@@ -657,9 +696,7 @@ Item {
     panelWindow._dragVisualH = 0
     _dragTargetH = 0
     if (moved) {
-      var pct = finalSize / panelWindow.availableH * 100.0
-      pct = Math.max(20, Math.min(100, pct))
-      pct = Math.round(pct * 100) / 100
+      var pct = Math.round(root.clampPct(finalSize / panelWindow.availableH * 100.0) * 100) / 100
       config.heightPercent = pct
       config.saveSettings({ heightPercent: pct })
       Qt.callLater(function() { root.refreshActiveTerminal() })
@@ -731,9 +768,7 @@ Item {
     panelWindow._dragVisualW = 0
     _dragTargetW = 0
     if (moved) {
-      var pct = finalSize / panelWindow.availableW * 100.0
-      pct = Math.max(20, Math.min(100, pct))
-      pct = Math.round(pct * 100) / 100
+      var pct = Math.round(root.clampPct(finalSize / panelWindow.availableW * 100.0) * 100) / 100
       config.widthPercent = pct
       config.saveSettings({ widthPercent: pct })
       Qt.callLater(function() { root.refreshActiveTerminal() })
@@ -786,21 +821,15 @@ Item {
     function decreaseHeight(): void { root.decreaseHeight() }
     function retheme(): void { root.reloadTheme() }
     function syncBinds(): void { root.reloadClipboardBinds() }
+    function installDone(): void { root.flashInstallDone() }
   }
 
   Process {
     id: themeSyncProc
     command: [root.pluginDir + "/scripts/sync-theme.py"]
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        var name = String(text || "").trim()
-        if (name.length > 0) {
-          root.currentSchemeName = name
-          root.notifyTabsRetheme()
-        }
-      }
-    }
+    // onExited is the single retheme trigger: the palette reaches the ptys
+    // via OSC bytes written by the script itself; the scheme name it prints
+    // on stdout is only a completion marker and is not consumed.
     onExited: function(exitCode, exitStatus) {
       root.notifyTabsRetheme()
       if (root.themeReloadQueued) {
@@ -871,13 +900,9 @@ Item {
     for (var i = 0; i < root.tabs.length; i++) {
       var item = root.tabs[i].termItem
       if (item && typeof item.reloadColorScheme === "function") {
-        item.reloadColorScheme(root.currentSchemeName)
+        item.reloadColorScheme()
       }
     }
-  }
-
-  onCurrentSchemeNameChanged: {
-    root.notifyTabsRetheme()
   }
 
   Process {
@@ -1036,8 +1061,8 @@ Item {
     readonly property real screenH: screen ? screen.height : 1080
     readonly property real availableW: Math.max(100, screenW - root.leftBarOffset - root.rightBarOffset)
     readonly property real availableH: Math.max(100, screenH - root.topBarOffset - root.bottomBarOffset)
-    readonly property real panelH: Math.round(availableH * (Math.max(20, Math.min(100, config.heightPercent)) / 100.0))
-    readonly property real panelW: Math.round(availableW * (Math.max(20, Math.min(100, config.widthPercent !== undefined ? config.widthPercent : 100)) / 100.0))
+    readonly property real panelH: Math.round(availableH * (root.clampPct(config.heightPercent) / 100.0))
+    readonly property real panelW: Math.round(availableW * (root.clampPct(config.widthPercent !== undefined ? config.widthPercent : 100) / 100.0))
 
     // Hyprland-style edge drag: while dragging, only QML items move - the
     // card eases toward the pointer target through the Behaviors below
@@ -1084,7 +1109,6 @@ Item {
     exclusionMode: ExclusionMode.Ignore
 
     ShortcutInhibitor {
-      id: shortcutInhibitor
       window: panelWindow
       enabled: root.opened
     }
@@ -1114,16 +1138,7 @@ Item {
       y: Math.round((root.slideProgress - 1.0) * height)
       clip: true
 
-      readonly property real cardOpacity: {
-        if (config && config.overlayOpacityPercent !== undefined) {
-          return Math.max(0.20, Math.min(1.0, config.overlayOpacityPercent / 100.0))
-        }
-        var op = config ? config.systemActiveOpacity : 0.88
-        if (op > 0 && op < 1.0) {
-          return op >= 0.98 ? 0.90 : op
-        }
-        return 0.88
-      }
+      readonly property real cardOpacity: Math.max(0.20, Math.min(1.0, config.overlayOpacityPercent / 100.0))
 
       // Terminal Content Area (Background-only opacity shader keeps text 100% opaque)
       Item {
@@ -1165,16 +1180,14 @@ Item {
           width: parent.width
           height: 1
           y: config.tabsPosition === "top" ? parent.height - 1 : 0
-          color: Color.muted
+          color: root.secondaryText
         }
 
         // Scrollable Tabs Area (Left-aligned)
         Flickable {
           id: tabsFlick
-          anchors.left: parent.left
+          anchors.fill: parent
           anchors.right: rightPinnedControls.left
-          anchors.top: parent.top
-          anchors.bottom: parent.bottom
           anchors.margins: 2
           clip: true
           contentWidth: tabsRow.width
@@ -1217,7 +1230,7 @@ Item {
                 height: 30
                 radius: Style.cornerRadius > 0 ? 4 : 0
                 color: isActive ? Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.85) : "transparent"
-                border.color: isActive ? Color.accent : (tabHover.containsMouse ? Color.muted : "transparent")
+                border.color: isActive ? Color.accent : (tabHover.containsMouse ? root.secondaryText : "transparent")
                 border.width: 1
 
                 MouseArea {
@@ -1244,7 +1257,7 @@ Item {
                     textFormat: Text.PlainText
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
-                    color: tabItem.isActive ? Color.accent : Color.muted
+                    color: tabItem.isActive ? Color.accent : root.secondaryText
                     anchors.verticalCenter: parent.verticalCenter
                   }
 
@@ -1255,7 +1268,7 @@ Item {
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                     font.bold: tabItem.isActive
-                    color: tabItem.isActive ? Color.foreground : Color.muted
+                    color: tabItem.isActive ? Color.foreground : root.secondaryText
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
                     width: Math.max(0, tabContentRow.width - tabIcon.width - tabContentRow.spacing)
@@ -1269,21 +1282,23 @@ Item {
                   anchors.right: parent.right
                   anchors.rightMargin: 8
                   anchors.verticalCenter: parent.verticalCenter
-                  width: 16
-                  height: 16
-                  radius: 8
+                  width: Style.space(20)
+                  height: Style.space(20)
+                  radius: 10
                   color: closeHover.containsMouse ? Qt.rgba(1, 0, 0, 0.2) : "transparent"
 
                   PanelToolTip {
                     visible: closeHover.containsMouse
+                    // config.language is touched only to register it as a
+                    // binding dependency: re-evaluates when language changes.
                     text: { var _ = config.language; return I18n.t("close_tab") + " (CTRL + SHIFT + W)" }
                   }
 
                   Text {
                     anchors.centerIn: parent
                     text: "×"
-                    font.pixelSize: 13
-                    color: closeHover.containsMouse ? Color.urgent : Color.muted
+                    font.pixelSize: 15
+                    color: closeHover.containsMouse ? root.errorText : root.secondaryText
                   }
 
                   MouseArea {
@@ -1309,6 +1324,7 @@ Item {
           // Pin button: toggles "Auto-hide on focus loss".
           // Accent-colored (same as active tab border) = pinned = auto-hide disabled.
           Button {
+            focusable: true
             readonly property bool pinned: !config.autoHideOnFocusLoss
             iconText: "\uf276" // pin (diagonal pushpin)
             iconSize: Style.font.caption
@@ -1319,6 +1335,7 @@ Item {
 
           // Settings button
           Button {
+            focusable: true
             text: "⚙"
             tooltipText: { var _ = config.language; return I18n.t("open_settings") }
             fontSize: Style.font.caption
@@ -1334,6 +1351,7 @@ Item {
 
           // Slide Up / Minimize button
           Button {
+            focusable: true
             text: "▲"
             tooltipText: { var _ = config.language; return I18n.t("hide_terminal", { chord: config.keybinding || "" }) }
             fontSize: Style.font.caption
@@ -1342,7 +1360,7 @@ Item {
 
           // Pinned "+" button to open more tabs
           Button {
-            id: newTabBtn
+            focusable: true
             text: "+"
             tooltipText: { var _ = config.language; return I18n.t("open_new_tab") + " (CTRL + SHIFT + T)" }
             fontSize: Style.font.body
@@ -1353,10 +1371,9 @@ Item {
 
       // Outer Frame Border
       Rectangle {
-        id: bgCard
         anchors.fill: parent
         color: "transparent"
-        border.color: Color.muted
+        border.color: root.secondaryText
         border.width: 1
         radius: Style.cornerRadius
         enabled: false
@@ -1442,6 +1459,41 @@ Item {
           color: Color.accent
           opacity: 0.75
           visible: heightGripBottom.containsMouse || heightGripBottom.pressed
+        }
+      }
+
+      // Peak-end toast: install-dependency.sh summons the overlay once
+      // qmltermwidget is in and fires the installDone IPC above.
+      Rectangle {
+        visible: root.installDone
+        width: installToastRow.implicitWidth + Style.space(24)
+        height: installToastRow.implicitHeight + Style.space(12)
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: Style.space(12)
+        radius: Style.cornerRadius
+        color: Color.background
+        border.color: Color.accent
+        border.width: 1
+        Row {
+          id: installToastRow
+          anchors.centerIn: parent
+          spacing: Style.space(8)
+          Text {
+            text: "\u2713"
+            color: Color.accent
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            font.bold: true
+            anchors.verticalCenter: parent.verticalCenter
+          }
+          Text {
+            text: { var _l = config.language; return I18n.t("install_done") }
+            color: Color.foreground
+            font.family: Style.font.family
+            font.pixelSize: Style.font.body
+            anchors.verticalCenter: parent.verticalCenter
+          }
         }
       }
     }

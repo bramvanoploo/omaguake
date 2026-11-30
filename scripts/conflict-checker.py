@@ -11,6 +11,33 @@ HOME = Path(os.environ.get("HOME", str(Path.home())))
 HYPR_DIR = HOME / ".config" / "hypr"
 BINDINGS_LUA = HYPR_DIR / "bindings.lua"
 
+PLUGIN_ID = "bramvanoploo.omaguake"
+
+# Blur rule for the panel's dedicated blur surface (Overlay.qml blurWindow,
+# namespace "omaguake"). Kept in the own block below so apply and ensure-blur
+# can never drift apart.
+BLUR_RULE = 'hl.layer_rule({ match = { namespace = "omaguake" }, blur = true, no_anim = true, animation = "none" })'
+
+# The single marker pattern for our own bindings.lua block. One source string,
+# compiled three ways (plain match, split-keep, match-inner) so the block
+# markers can never drift apart between readers and writers.
+OWN_BLOCK_SRC = r"-- BEGIN bramvanoploo\.omaguake.*?-- END bramvanoploo\.omaguake"
+OWN_BLOCK = re.compile(OWN_BLOCK_SRC, re.DOTALL)
+OWN_BLOCK_KEEP = re.compile("(" + OWN_BLOCK_SRC + ")", re.DOTALL)
+OWN_BLOCK_INNER = re.compile(
+    r"-- BEGIN bramvanoploo\.omaguake(.*?)-- END bramvanoploo\.omaguake", re.DOTALL)
+
+HL_BIND_RE = re.compile(r'hl\.bind\(\s*["\']([^"\']+)["\']')
+
+
+def warn(context, exc=None):
+    """Fail-open paths must at least be observable: without this a malformed
+    config reads as 'no conflict' with zero trace."""
+    msg = f"conflict-checker: {context}"
+    if exc is not None:
+        msg += f": {exc}"
+    sys.stderr.write(msg + "\n")
+
 MOD_MAP = {
     "super": 64,
     "mod4": 64,
@@ -99,8 +126,43 @@ def get_hyprctl_binds():
     try:
         out = subprocess.check_output(["hyprctl", "binds", "-j"], timeout=3)
         return json.loads(out)
-    except Exception:
+    except Exception as e:
+        warn("hyprctl binds failed; conflict scan continues without live binds", e)
         return []
+
+def non_own_binds(binds):
+    """hyprctl binds that were not created by OmaGuake itself."""
+    for b in binds:
+        if PLUGIN_ID in (b.get("arg", "") or "") or PLUGIN_ID in (b.get("description", "") or ""):
+            continue
+        yield b
+
+def bind_desc(b):
+    return b.get("description", "") or b.get("arg", "") or b.get("dispatcher", "") or "system action"
+
+def lua_bind_pairs():
+    """(modmask, key, normalized, desc) for every non-OmaGuake hl.bind in bindings.lua."""
+    pairs = []
+    if not BINDINGS_LUA.exists():
+        return pairs
+    try:
+        content = OWN_BLOCK.sub("", BINDINGS_LUA.read_text(encoding="utf-8"))
+    except Exception as e:
+        warn(f"could not read {BINDINGS_LUA}", e)
+        return pairs
+    for line in content.splitlines():
+        line = line.strip()
+        if line.startswith("--"):
+            continue
+        m = re.search(r'bind\s*\(\s*["\']([^"\']+)["\']\s*,\s*(?:["\']([^"\']*)["\']|[^,\)]+)', line)
+        if not m:
+            continue
+        norm, mods, key = normalize_key_chord(m.group(1))
+        if not key:
+            continue
+        desc = m.group(2) if m.group(2) else "custom Hyprland binding"
+        pairs.append((mods, key, norm, desc))
+    return pairs
 
 def check_key_conflict(candidate_chord):
     norm, target_mods, target_key = normalize_key_chord(candidate_chord)
@@ -114,12 +176,12 @@ def check_key_conflict(candidate_chord):
     current_own_chord = None
     if BINDINGS_LUA.exists():
         try:
-            content = BINDINGS_LUA.read_text(encoding="utf-8")
-            m_own = re.search(r"-- BEGIN bramvanoploo\.omaguake.*?hl\.bind\(\s*[\"']([^\"']+)[\"'].*?-- END bramvanoploo\.omaguake", content, flags=re.DOTALL)
+            m_blk = OWN_BLOCK_INNER.search(BINDINGS_LUA.read_text(encoding="utf-8"))
+            m_own = HL_BIND_RE.search(m_blk.group(1)) if m_blk else None
             if m_own:
                 current_own_chord, _, _ = normalize_key_chord(m_own.group(1))
-        except Exception:
-            pass
+        except Exception as e:
+            warn(f"could not read own-binding block from {BINDINGS_LUA}", e)
             
     if current_own_chord and norm == current_own_chord:
         return {
@@ -127,48 +189,24 @@ def check_key_conflict(candidate_chord):
             "message": f"Keybinding '{norm}' is currently assigned to OmaGuake."
         }
 
-    binds = get_hyprctl_binds()
-    for b in binds:
-        # Ignore bindings created by bramvanoploo.omaguake itself
-        desc = b.get("description", "") or ""
-        arg = b.get("arg", "") or ""
-        disp = b.get("dispatcher", "") or ""
-        if "bramvanoploo.omaguake" in arg or "bramvanoploo.omaguake" in desc:
-            continue
-        
+    for b in non_own_binds(get_hyprctl_binds()):
         b_key = str(b.get("key", "")).upper()
         b_modmask = int(b.get("modmask", 0))
         
         # Check match
         if b_key == target_key and b_modmask == target_mods:
-            conflict_label = desc or arg or disp or "system action"
             return {
                 "conflict": True,
-                "message": f"Conflicts with existing binding: '{norm}' is assigned to '{conflict_label}'."
+                "message": f"Conflicts with existing binding: '{norm}' is assigned to '{bind_desc(b)}'."
             }
     
     # Also scan bindings.lua for un-dispatched or commented out bindings
-    if BINDINGS_LUA.exists():
-        try:
-            content = BINDINGS_LUA.read_text(encoding="utf-8")
-            # Exclude our own block
-            sub = re.sub(r"-- BEGIN bramvanoploo\.omaguake.*?-- END bramvanoploo\.omaguake", "", content, flags=re.DOTALL)
-            for line in sub.splitlines():
-                line = line.strip()
-                if line.startswith("--"):
-                    continue
-                m = re.search(r'bind\s*\(\s*["\']([^"\']+)["\']\s*,\s*(?:["\']([^"\']*)["\']|[^,\)]+)', line)
-                if m:
-                    b_chord = m.group(1)
-                    b_norm, b_mods, b_k = normalize_key_chord(b_chord)
-                    if b_k == target_key and b_mods == target_mods:
-                        desc = m.group(2) if len(m.groups()) > 1 and m.group(2) else "custom Hyprland binding"
-                        return {
-                            "conflict": True,
-                            "message": f"Conflicts with binding in ~/.config/hypr/bindings.lua: '{norm}' -> '{desc}'."
-                        }
-        except Exception:
-            pass
+    for mods, key, _norm, desc in lua_bind_pairs():
+        if key == target_key and mods == target_mods:
+            return {
+                "conflict": True,
+                "message": f"Conflicts with binding in ~/.config/hypr/bindings.lua: '{norm}' -> '{desc}'."
+            }
 
     return {
         "conflict": False,
@@ -189,12 +227,16 @@ def find_free_suggestions(exclude_chord=None):
     norm_exclude = normalize_key_chord(exclude_chord)[0] if exclude_chord else ""
     free_suggestions = []
     
-    binds = get_hyprctl_binds()
     bind_keys = set()
-    for b in binds:
+    for b in get_hyprctl_binds():
         bk = str(b.get("key", "")).upper()
         bm = int(b.get("modmask", 0))
         bind_keys.add((bm, bk))
+    # hyprctl misses bindings.lua chords that are not currently dispatched;
+    # checking those too keeps a suggestion from offering a chord that
+    # check_key_conflict would then reject.
+    for mods, key, _norm, _desc in lua_bind_pairs():
+        bind_keys.add((mods, key))
         
     for cand in candidates:
         norm, mods, key = normalize_key_chord(cand)
@@ -234,7 +276,7 @@ def check_gesture_conflict(fingers=3):
         try:
             content = f.read_text(encoding="utf-8")
             # Exclude our own block
-            content = re.sub(r"-- BEGIN bramvanoploo\.omaguake.*?-- END bramvanoploo\.omaguake", "", content, flags=re.DOTALL)
+            content = OWN_BLOCK.sub("", content)
             
             # Check 3-finger drag if fingers == 3
             if fingers == 3:
@@ -282,8 +324,8 @@ def check_gesture_conflict(fingers=3):
                         "conflict": True,
                         "message": f"{fingers}-finger swipe {direction} is already configured in {f.name}{assigned_str}."
                     }
-        except Exception:
-            pass
+        except Exception as e:
+            warn(f"could not scan {f} for gesture conflicts", e)
             
     return {
         "conflict": False,
@@ -297,45 +339,35 @@ def get_current_omaguake_status():
     
     if BINDINGS_LUA.exists():
         try:
-            content = BINDINGS_LUA.read_text(encoding="utf-8")
-            m_block = re.search(r"-- BEGIN bramvanoploo\.omaguake(.*?)-- END bramvanoploo\.omaguake", content, flags=re.DOTALL)
+            m_block = OWN_BLOCK_INNER.search(BINDINGS_LUA.read_text(encoding="utf-8"))
             if m_block:
                 block_txt = m_block.group(1)
-                m_bind = re.search(r'hl\.bind\(\s*["\']([^"\']+)["\']', block_txt)
+                m_bind = HL_BIND_RE.search(block_txt)
                 if m_bind:
                     applied_key = normalize_key_chord(m_bind.group(1))[0] or ""
                 m_gest = re.search(r'hl\.gesture\(\s*\{\s*fingers\s*=\s*(\d+)', block_txt)
                 if m_gest:
                     applied_gestures = True
                     applied_fingers = int(m_gest.group(1))
-        except Exception:
-            pass
+        except Exception as e:
+            warn(f"could not read own-binding block from {BINDINGS_LUA}", e)
             
-    # Check suggested key (CTRL + SPACE)
-    # To check if it's used by someone OTHER than Omaguake:
     suggested_chord = "CTRL + SPACE"
     suggested_norm, s_mods, s_key = normalize_key_chord(suggested_chord)
     s_conflict = False
     s_conflict_msg = ""
-    binds = get_hyprctl_binds()
-    for b in binds:
-        desc = b.get("description", "") or ""
-        arg = b.get("arg", "") or ""
-        disp = b.get("dispatcher", "") or ""
-        if "bramvanoploo.omaguake" in arg or "bramvanoploo.omaguake" in desc:
-            continue
-        if applied_key == suggested_norm:
-            # It's currently ours
-            continue
-        b_key = str(b.get("key", "")).upper()
-        b_modmask = int(b.get("modmask", 0))
-        if b_key == s_key and b_modmask == s_mods:
-            conflict_label = desc or arg or disp or "system action"
-            s_conflict = True
-            s_conflict_msg = f"'{suggested_norm}' is in use by '{conflict_label}'."
-            break
-            
-    gest_res = check_gesture_conflict(3)
+    if applied_key != suggested_norm:  # it's currently ours
+        for b in non_own_binds(get_hyprctl_binds()):
+            b_key = str(b.get("key", "")).upper()
+            b_modmask = int(b.get("modmask", 0))
+            if b_key == s_key and b_modmask == s_mods:
+                s_conflict = True
+                s_conflict_msg = f"'{suggested_norm}' is in use by '{bind_desc(b)}'."
+                break
+
+    # Check the finger count actually in use (or the 3-finger default we suggest),
+    # so the overlay banner stays correct when 4-finger gestures are applied.
+    gest_res = check_gesture_conflict(applied_fingers)
     
     return {
         "applied_key": applied_key,
@@ -370,9 +402,9 @@ def disable_gesture_conflicts_in_configs(target_fingers):
                     commented = "\n".join("-- " + l for l in lines)
                     return "\n-- Disabled by OmaGuake (replaced with OmaGuake gesture)\n" + commented
 
-                parts = re.split(r'(-- BEGIN bramvanoploo\.omaguake.*?-- END bramvanoploo\.omaguake)', content, flags=re.DOTALL)
+                parts = OWN_BLOCK_KEEP.split(content)
                 for i in range(len(parts)):
-                    if not parts[i].startswith("-- BEGIN bramvanoploo.omaguake"):
+                    if not parts[i].startswith("-- BEGIN " + PLUGIN_ID):
                         parts[i] = pattern.sub(repl, parts[i])
                 new_content = "".join(parts)
                 if new_content != content:
@@ -381,8 +413,60 @@ def disable_gesture_conflicts_in_configs(target_fingers):
                     temp_f = p.with_suffix(f".tmp.{os.getpid()}")
                     temp_f.write_text(new_content, encoding="utf-8")
                     temp_f.replace(p)
-            except Exception:
-                pass
+            except Exception as e:
+                warn(f"could not rewrite gesture conflicts in {p}", e)
+
+def ensure_blur_rule():
+    """Idempotently guarantee the blur layer rule in our bindings.lua block.
+
+    Runs at plugin startup so the panel is blurred even when the user never
+    applied a keybinding through the settings UI (which used to be the only
+    place writing the block). Keeps any bind/unbind/gesture lines already in
+    the block; reloads Hyprland only when the file actually changed.
+    Refuses (without touching the file) if the block was hand-edited beyond
+    the generated lines.
+    """
+    if not BINDINGS_LUA.exists():
+        return {"success": False, "error": f"{BINDINGS_LUA} not found"}
+    try:
+        existing = BINDINGS_LUA.read_text(encoding="utf-8")
+    except Exception as e:
+        warn(f"could not read {BINDINGS_LUA}", e)
+        return {"success": False, "error": str(e)}
+    m = OWN_BLOCK_INNER.search(existing)
+    if m and BLUR_RULE in m.group(1):
+        return {"success": True, "changed": False}
+    inner_lines = m.group(1).splitlines() if m else []
+    owned = ("hl.bind(", "hl.unbind(", "hl.gesture(", "--")
+    entries = [l for l in inner_lines if l.strip().startswith(owned)]
+    alien = [l for l in inner_lines if l.strip() and not l.strip().startswith(owned)]
+    if alien:
+        # A hand-wrapped bind leaves continuation lines here; dropping them
+        # would break the Lua for every keybind on the box, and we call
+        # hyprctl reload ourselves. Refuse; apply_configuration (settings UI)
+        # regenerates the whole block instead.
+        warn(f"refusing to rewrite {BINDINGS_LUA}: own block has "
+             f"{len(alien)} hand-edited line(s); re-apply the keybinding in "
+             "OmaGuake settings to regenerate it")
+        return {"success": False, "error": "OmaGuake block in bindings.lua was hand-edited"}
+    cleaned = OWN_BLOCK.sub("\n", existing).strip()
+    new_content = cleaned + "\n\n-- BEGIN " + PLUGIN_ID + "\n" + BLUR_RULE + "\n"
+    if entries:
+        new_content += "\n".join(entries) + "\n"
+    new_content += "-- END " + PLUGIN_ID + "\n"
+    temp = BINDINGS_LUA.with_suffix(f".tmp.{os.getpid()}")
+    try:
+        temp.write_text(new_content, encoding="utf-8")
+        temp.replace(BINDINGS_LUA)
+    except Exception as e:
+        # Same reasoning as apply_configuration: a half-written bindings.lua
+        # breaks every keybinding, so fail without replacing the file.
+        return {"success": False, "error": f"Could not update {BINDINGS_LUA}: {e}"}
+    try:
+        subprocess.run(["hyprctl", "reload"], timeout=3)
+    except Exception as e:
+        warn("hyprctl reload failed; blur applies on next Hyprland reload", e)
+    return {"success": True, "changed": True}
 
 def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_conflicts=False):
     norm_chord = ""
@@ -411,12 +495,12 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
         existing = BINDINGS_LUA.read_text(encoding="utf-8")
         
     # Remove old block if exists
-    cleaned = re.sub(r"\n*-- BEGIN bramvanoploo\.omaguake.*?-- END bramvanoploo\.omaguake\n*", "\n", existing, flags=re.DOTALL).strip()
+    cleaned = OWN_BLOCK.sub("\n", existing).strip()
     
     block_lines = [
         "",
         "-- BEGIN bramvanoploo.omaguake",
-        'hl.layer_rule({ match = { namespace = "omaguake" }, blur = true, no_anim = true, animation = "none" })',
+        BLUR_RULE,
     ]
     if norm_chord:
         if unbind_conflicts:
@@ -446,8 +530,8 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
     # Reload hyprland
     try:
         subprocess.run(["hyprctl", "reload"], timeout=3)
-    except Exception:
-        pass
+    except Exception as e:
+        warn("hyprctl reload failed; bindings apply on next Hyprland reload", e)
         
     return {"success": True, "message": "OmaGuake bindings updated successfully."}
 
@@ -485,6 +569,8 @@ if __name__ == "__main__":
         print(json.dumps(res))
         if not res.get("success"):
             sys.exit(1)
+    elif action == "ensure-blur":
+        print(json.dumps(ensure_blur_rule()))
     else:
         print(json.dumps({"error": f"Unknown action: {action}"}))
         sys.exit(1)

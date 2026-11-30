@@ -4,7 +4,6 @@ Sync Omarchy theme colors and ANSI palette to OmaGuake dropdown terminal.
 Emits OSC escape sequences directly to active OmaGuake tmux client and pane PTYs.
 """
 
-import argparse
 import os
 import pathlib
 import re
@@ -119,26 +118,7 @@ def emit_live_osc_to_ttys():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Sync Omarchy theme to OmaGuake terminals")
-    parser.add_argument("--opacity", type=float, help="Unused legacy flag kept for CLI compatibility")
-    parser.add_argument("--opacity-percent", type=int, help="Unused legacy flag kept for CLI compatibility")
-    parser.add_argument("--notify", action="store_true", help="Notify running quickshell via IPC")
-    args = parser.parse_args()
-
     emit_live_osc_to_ttys()
-
-    if args.notify:
-        for tgt in ["bramvanoploo.omaguake"]:
-            try:
-                subprocess.run(
-                    ["omarchy-shell", tgt, "retheme"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=1.0,
-                )
-            except Exception:
-                pass
-
     print(f"Omaguake_{get_current_theme_slug()}")
 
 

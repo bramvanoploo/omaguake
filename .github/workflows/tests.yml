@@ -1,0 +1,42 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  qml-tests:
+    # Arch container: qt6-declarative ships qmltestrunner and every QML module the
+    # suites import, on the same rolling Qt Omarchy runs (Ubuntu runners ship old Qt).
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install Qt6 and tooling
+        run: pacman -Syu --noconfirm --needed qt6-declarative python3
+
+      - uses: actions/checkout@v4
+
+      - name: Run Python tests
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+
+      - name: Generate testables
+        run: python3 tests/gen-testables.py
+
+      - name: Run QML tests
+        run: >
+          QT_QPA_PLATFORM=offscreen /usr/lib/qt6/bin/qmltestrunner
+          -import tests/shims -input tests
+          -o build/junit.xml,junitxml -o -,txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: junit
+          path: build/junit.xml
+          retention-days: 14

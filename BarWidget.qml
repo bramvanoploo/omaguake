@@ -87,11 +87,14 @@ BarWidget {
 
   BarIconButton {
     id: button
+    objectName: "button"
     anchors.fill: parent
     bar: root.bar
     text: "\uf489"
     slotSize: Style.bar.iconSlot
     tooltipText: {
+      // config.language is touched only to register it as a binding
+      // dependency: re-evaluates when language changes.
       var _ = config.language
       return I18n.t("bar_tooltip", { chord: config.keybinding ? " (" + config.keybinding + ")" : "" })
     }
@@ -106,16 +109,15 @@ BarWidget {
   }
 
   SettingsOverlay {
-    id: settingsPopup
     anchorItem: root
     bar: root.bar
     owner: root
     configManager: config
     open: root.settingsOpen
+    onCloseRequested: root.settingsOpen = false
   }
 
   DependencyDialog {
-    id: dependencyDialog
     open: root.depDialogOpen
     language: config.language
     onCanceled: {

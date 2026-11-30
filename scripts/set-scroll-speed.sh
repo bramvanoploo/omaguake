@@ -19,6 +19,15 @@ case "$SOCKET" in
     ;;
 esac
 
+# Validate speed level: reaches tmux set-option values, so keep it strictly one of the documented levels
+case "$SPEED" in
+  1|2|3|4|5) ;;
+  *)
+    echo "set-scroll-speed: rejecting invalid speed level: $SPEED" >&2
+    exit 1
+    ;;
+esac
+
 # Exit cleanly if tmux is unavailable or no server is running on this socket yet
 if ! command -v tmux >/dev/null 2>&1 || ! tmux -L "$SOCKET" list-sessions >/dev/null 2>&1; then
   exit 0
@@ -40,7 +49,6 @@ case "$SPEED" in
   3) DIVISOR=1; SCROLL_LINES=1 ;;
   4) DIVISOR=1; SCROLL_LINES=3 ;;
   5) DIVISOR=1; SCROLL_LINES=5 ;;
-  *) DIVISOR=1; SCROLL_LINES=1 ;;
 esac
 
 if [ "$DIVISOR" -gt 1 ]; then

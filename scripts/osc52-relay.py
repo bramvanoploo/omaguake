@@ -549,8 +549,10 @@ def handle_event(
                 except termios.error:
                     pass
         return resp
-    except Exception:
-        pass
+    except Exception as e:
+        # Keep the relay alive over a clipboard-helper failure, but leave a
+        # trace: a silent swallow hides real bugs and tampering alike.
+        sys.stderr.write(f"osc52-relay: clipboard event handler failed: {e}\n")
     return None
 
 
@@ -651,6 +653,36 @@ def main():
     last_state = None
     timeout = 1.0
     last_key = 0.0
+
+    def pump(data, deadline=None):
+        """Run one PTY chunk through the OSC 52 filter and alt-screen guard,
+        forward the bytes, and handle every OSC 52 event. Returns the last
+        clipboard-query response to arm pending_echo with (drain mode: None).
+        With a drain deadline, each event can spawn a copy_cmd subprocess of
+        up to COPY_TIMEOUT seconds: a chunk full of OSC 52 sets would blow
+        past the cap, so re-check the deadline per event."""
+        out, events = osc52.feed(data)
+        out = guard.feed(out)
+        if out:
+            os.write(1, out)
+        resp = None
+        for params, payload in events:
+            if deadline is not None and time.monotonic() > deadline:
+                break
+            r = handle_event(
+                params,
+                payload,
+                master,
+                copy_cmd,
+                paste_cmd,
+                allow_read=allow_read,
+                last_read_state=read_state,
+                last_key=last_key,
+            )
+            if r:
+                resp = r
+        return resp
+
     while not done:
         for key, _ in sel.select(timeout):
             fd = key.fd
@@ -681,23 +713,9 @@ def main():
                         data = data[len(pe):]
                         break
                 pending_echo = b""
-            out, events = osc52.feed(data)
-            out = guard.feed(out)
-            if out:
-                os.write(1, out)
-            for params, payload in events:
-                resp = handle_event(
-                    params,
-                    payload,
-                    master,
-                    copy_cmd,
-                    paste_cmd,
-                    allow_read=allow_read,
-                    last_read_state=read_state,
-                    last_key=last_key,
-                )
-                if resp:
-                    pending_echo = resp
+            resp = pump(data)
+            if resp:
+                pending_echo = resp
         # Publish the pane's real foreground command/cwd (tmux sees the relay
         # as python3, so session-manager.py reads this file instead). Poll
         # faster right after keypresses so titles update promptly on Enter.
@@ -733,27 +751,7 @@ def main():
                     break
                 if not data:
                     break
-                o, ev = osc52.feed(data)
-                o = guard.feed(o)
-                if o:
-                    os.write(1, o)
-                for params, payload in ev:
-                    # Each event can spawn a copy_cmd subprocess of up to
-                    # COPY_TIMEOUT seconds: a chunk full of OSC 52 sets
-                    # would blow past the drain cap, so re-check the
-                    # deadline per event.
-                    if time.monotonic() > deadline:
-                        break
-                    handle_event(
-                        params,
-                        payload,
-                        master,
-                        copy_cmd,
-                        paste_cmd,
-                        allow_read=allow_read,
-                        last_read_state=read_state,
-                        last_key=last_key,
-                    )
+                pump(data, deadline=deadline)
             done = True
             status = os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st)
 

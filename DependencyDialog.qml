@@ -1,7 +1,6 @@
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
-import Quickshell.Hyprland
 import qs.Commons
 import qs.Ui
 import "i18n.js" as I18n
@@ -48,6 +47,9 @@ PanelWindow {
 
     BorderSurface {
       id: card
+      // The PanelWindow root rejects attached properties; mirror the card.
+      LayoutMirroring.enabled: { var _l = root.language; return I18n.isRtl() }
+      LayoutMirroring.childrenInherit: true
       width: Math.min(parent.width - Style.space(48), Style.space(500))
       height: card.contentTopInset + card.contentBottomInset + contentColumn.implicitHeight
       anchors.centerIn: parent
@@ -135,7 +137,7 @@ PanelWindow {
                 text: root.tr("dep_dialog_subtitle")
                 color: Util.alpha(Color.foreground, 0.6)
                 font.family: Style.font.family
-                font.pixelSize: Style.font.caption
+                font.pixelSize: Style.font.body
               }
             }
           }
@@ -195,7 +197,7 @@ PanelWindow {
                     text: root.tr("dep_dialog_repo")
                     color: Color.accent
                     font.family: Style.font.family
-                    font.pixelSize: Style.font.caption
+                    font.pixelSize: Style.font.body
                     font.weight: Font.Medium
                   }
                 }
@@ -233,7 +235,7 @@ PanelWindow {
               text: root.tr("dep_dialog_subtext")
               color: Util.alpha(Color.foreground, 0.5)
               font.family: Style.font.family
-              font.pixelSize: Style.font.caption
+              font.pixelSize: Style.font.body
               wrapMode: Text.WordWrap
             }
           }
@@ -268,7 +270,7 @@ PanelWindow {
                   text: root.tr("dep_dialog_cancel")
                   color: Color.foreground
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
+                  font.pixelSize: Style.font.body
                   font.weight: Font.Medium
                   anchors.verticalCenter: parent.verticalCenter
                 }
@@ -284,6 +286,7 @@ PanelWindow {
 
               MouseArea {
                 id: cancelMouse
+                objectName: "cancelMouse"
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
@@ -312,7 +315,7 @@ PanelWindow {
                   text: "\uf019"
                   color: Color.background || "#0c0d13"
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
+                  font.pixelSize: Style.font.body
                   anchors.verticalCenter: parent.verticalCenter
                 }
 
@@ -320,7 +323,7 @@ PanelWindow {
                   text: root.tr("dep_dialog_install")
                   color: Color.background || "#0c0d13"
                   font.family: Style.font.family
-                  font.pixelSize: Style.font.caption
+                  font.pixelSize: Style.font.body
                   font.weight: Font.Bold
                   anchors.verticalCenter: parent.verticalCenter
                 }
@@ -336,6 +339,7 @@ PanelWindow {
 
               MouseArea {
                 id: installMouse
+                objectName: "installMouse"
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor

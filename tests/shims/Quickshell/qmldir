@@ -1,0 +1,7 @@
+module Quickshell
+singleton Quickshell 1.0 Quickshell.qml
+Singleton 1.0 Singleton.qml
+PanelWindow 1.0 PanelWindow.qml
+GlobalShortcut 1.0 GlobalShortcut.qml
+ShortcutInhibitor 1.0 ShortcutInhibitor.qml
+Region 1.0 Region.qml

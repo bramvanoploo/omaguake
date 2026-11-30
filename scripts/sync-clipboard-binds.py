@@ -5,7 +5,6 @@ and write them to clipboard_binds.json for Omaguake to capture and translate.
 One-shot: OmaGuake runs this at startup and via its syncBinds IPC verb.
 """
 
-import argparse
 import json
 import os
 import pathlib
@@ -121,9 +120,6 @@ def update_file():
     return data
 
 def main():
-    parser = argparse.ArgumentParser(description="Sync clipboard keybindings for Omaguake")
-    args = parser.parse_args()
-
     data = update_file()
     print(json.dumps(data))
     sys.stdout.flush()

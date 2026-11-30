@@ -31,11 +31,12 @@ An [Omarchy](https://omarchy.org) status bar plugin and drop-down terminal mimic
   - **Auto-Reattach**: Reopens and reconnects to all existing open tabs automatically when Quickshell reloads.
   - Tabs bar is horizontally scrollable to accommodate many open sessions.
   - Pinned **`+`** button on the far right of the tab bar to quickly open new tabs.
-  - Tab close button (`×`) to terminate and close individual sessions cleanly.
+  - Tab close button (`×`, shown whenever more than one tab is open) to terminate and close individual sessions cleanly.
+  - **Pin** button in the tab bar toggles auto-hide on focus loss (accent-colored while pinned, so the panel stays open while you click around elsewhere).
   - Configurable tab bar position: **Bottom** (Guake style, default) or **Top** (Yakuake style).
   - Configurable panel alignment: **Left**, **Center** (default) or **Right** within the work area - relevant when the width is set below 100%, and always kept clear of the Omarchy bar wherever it is docked.
-  - Built-in keyboard shortcuts for tab management (`Ctrl+Shift+T`, `Ctrl+Shift+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+1..9`; plain `Ctrl+T`/`Ctrl+W` stay in the shell for readline), panel height adjustment (`CTRL + SHIFT + +` / `CTRL + SHIFT + -` in 5% increments), and universal copy/paste (`Super+C`/`Super+V`, `Ctrl+Shift+C`/`Ctrl+Shift+V`, and active Hyprland universal clipboard bindings).
-  - **OSC 52 clipboard passthrough**: TUIs inside nested SSH sessions (e.g. `strata launch`) can copy to the local system clipboard via OSC 52 escape sequences; a lightweight relay (`scripts/osc52-relay.py`) applies them with `wl-copy`/`xclip`, since `qmltermwidget` and tmux both ignore OSC 52. Tab title indicators (command/directory) keep reporting the real foreground process through the relay. Clipboard-read queries are rejected by default for security to prevent remote terminal output from reading local clipboard contents without an explicit user paste action.
+  - Built-in keyboard shortcuts for tab management (`Ctrl+Shift+T`, `Ctrl+Shift+W`, `Ctrl+Tab`, `Ctrl+Shift+Tab`, `Ctrl+1..9`; plain `Ctrl+T`/`Ctrl+W` stay in the shell for readline), panel height adjustment (`CTRL + SHIFT + +` / `CTRL + SHIFT + -` in 5% increments), and universal copy/paste (`Super+C`/`Super+V`, `Ctrl+Shift+C`/`Ctrl+Shift+V`, and active Hyprland universal clipboard bindings), plus middle-click to paste the system clipboard into tmux sessions.
+  - **OSC 52 clipboard passthrough**: TUIs inside nested SSH sessions (e.g. `strata launch`) can copy to the local system clipboard via OSC 52 escape sequences; a lightweight relay (`scripts/osc52-relay.py`) applies them with `wl-copy`/`xclip`, since `qmltermwidget` and tmux both ignore OSC 52. Tab title indicators (command/directory) keep reporting the real foreground process through the relay. Clipboard-read queries are rejected by default for security to prevent remote terminal output from reading local clipboard contents without an explicit user paste action; opt in per session with the relay's `--allow-read` flag or `OMAGUAKE_CLIP_ALLOW_READ=1`. The clipboard tools themselves can be overridden with `OMAGUAKE_CLIP_COPY` / `OMAGUAKE_CLIP_PASTE`. The relay also neutralizes unpaired alternate-screen escape sequences, so crashed TUIs or dropped SSH connections cannot corrupt the scrollback view.
 
 - **Summon Triggers**:
   - Global Keybinding: **`CTRL + SPACE`** suggested (or record any custom shortcut).
@@ -85,10 +86,10 @@ Right-click the OmaGuake bar icon (or click `⚙` in the terminal tab bar) to op
 
 Settings persist in `~/.local/state/omarchy/bramvanoploo.omaguake/settings.json` (outside the watched plugin directory, so saving settings never reloads the plugin). Settings from older versions are migrated automatically on first launch.
 
-- **Interface Language**: Follow system locale or choose from 15+ supported languages.
-- **Height**: Adjust dropdown panel height (20% – 100%, in 5% increments; can also be adjusted on the fly while the terminal is focused using **`CTRL + SHIFT + +`** to increase and **`CTRL + SHIFT + -`** to decrease, or by dragging the panel's bottom edge).
-- **Width**: Adjust dropdown panel width (20% – 100%, default 100%, in 5% increments), placed by the panel alignment below (or by dragging a free side edge of the terminal area; a centered panel resizes from both edges).
-- **Opacity**: Adjust terminal background opacity (20% – 100%, in 5% increments) while keeping terminal text and the tab bar 100% opaque.
+- **Interface Language**: Follow system locale or choose from 15 supported languages.
+- **Height**: Adjust dropdown panel height (20% – 100%, in 5% increments, with quick 30/50/75/100% preset buttons; can also be adjusted on the fly while the terminal is focused using **`CTRL + SHIFT + +`** to increase and **`CTRL + SHIFT + -`** to decrease, or by dragging the panel's bottom edge).
+- **Width**: Adjust dropdown panel width (20% – 100%, default 100%, in 5% increments, with quick 50/75/90/100% preset buttons), placed by the panel alignment below (or by dragging a free side edge of the terminal area; a centered panel resizes from both edges).
+- **Opacity**: Adjust terminal background opacity (20% – 100%, in 5% increments, with quick 50/75/90/100% preset buttons) while keeping terminal text and the tab bar 100% opaque.
 - **Scroll Speed**: Adjust mouse wheel and trackpad scroll speed across 5 levels (from smooth/slow to tmux default).
 - **Tabs Position**: Choose between Bottom (Guake) or Top (Yakuake).
 - **Panel Alignment**: Place the panel on the **Left**, **Center** (default) or **Right** of the work area. Takes effect when the width is below 100%, and the placement always stays clear of the Omarchy bar whether it is docked top, bottom, left or right.

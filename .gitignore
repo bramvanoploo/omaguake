@@ -5,3 +5,7 @@ __pycache__/
 *.tmp
 *.tmp.*
 clipboard_binds.json
+build/
+tests/OverlayTestable.qml
+tests/DependencyDialogTestable.qml
+tests/BarWidgetTestable.qml

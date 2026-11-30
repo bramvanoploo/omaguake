@@ -1,0 +1,7 @@
+module Quickshell.Io
+Process 1.0 Process.qml
+FileView 1.0 FileView.qml
+StdioCollector 1.0 StdioCollector.qml
+SplitParser 1.0 SplitParser.qml
+IpcHandler 1.0 IpcHandler.qml
+Pipe 1.0 Pipe.qml
