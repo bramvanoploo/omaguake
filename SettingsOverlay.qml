@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "i18n.js" as I18n
 
@@ -46,8 +47,8 @@ PopupCard {
   // against Color.background on the current Omarchy theme - both fail WCAG
   // AA for text. Composite legible variants for text roles; borders keep the
   // raw tokens (non-text UI only needs 3:1).
-  readonly property color secondaryText: Util.alpha(Color.foreground, 0.72)
-  readonly property color errorText: Qt.lighter(Color.urgent, 1.6)
+  readonly property color secondaryText: Util.alpha(Commons.Color.foreground, 0.72)
+  readonly property color errorText: Qt.lighter(Commons.Color.urgent, 1.6)
 
   // Escape emits this so the bar closes the panel (see BarWidget.qml).
   signal closeRequested()
@@ -407,7 +408,7 @@ PopupCard {
         text: "\uf489"
         font.family: Style.font.family
         font.pixelSize: Math.max(Style.font.heading, Math.round(headerTextCol.implicitHeight))
-        color: Color.accent
+        color: Commons.Color.accent
         anchors.verticalCenter: parent.verticalCenter
       }
 
@@ -424,7 +425,7 @@ PopupCard {
             font.family: Style.font.family
             font.pixelSize: Style.font.title
             font.bold: true
-            color: Color.foreground
+            color: Commons.Color.foreground
             anchors.verticalCenter: parent.verticalCenter
           }
 
@@ -433,8 +434,8 @@ PopupCard {
             height: Style.space(18)
             width: versionText.implicitWidth + Style.space(12)
             radius: Style.cornerRadius > 0 ? 4 : 0
-            color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.15)
-            border.color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.4)
+            color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.15)
+            border.color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.4)
             border.width: 1
 
             Text {
@@ -444,7 +445,7 @@ PopupCard {
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               font.bold: true
-              color: Color.accent
+              color: Commons.Color.accent
             }
           }
         }
@@ -465,7 +466,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.1)
+      color: Util.alpha(Commons.Color.foreground, 0.1)
     }
   }
 
@@ -511,7 +512,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("language_desc")
@@ -537,7 +538,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 2. Overlay Height Setting
@@ -552,7 +553,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
       }
 
@@ -618,7 +619,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 3. Overlay Width Setting
@@ -634,7 +635,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("panel_width_desc")
@@ -708,7 +709,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 4. Terminal Opacity Setting
@@ -724,7 +725,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("terminal_opacity_desc")
@@ -798,7 +799,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 5. Terminal Scroll Speed Setting
@@ -814,7 +815,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("scroll_speed_desc")
@@ -892,7 +893,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 6. Tab Bar Position
@@ -908,7 +909,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("tabs_position_desc")
@@ -953,7 +954,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 7. Panel Alignment (horizontal placement, matters below 100% width)
@@ -969,7 +970,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("panel_alignment_desc")
@@ -1026,7 +1027,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 8. Global Shortcut Keybinding (Not applied by default, offers suggested & custom recording)
@@ -1042,7 +1043,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("keybinding_desc")
@@ -1115,7 +1116,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 9. Trackpad Gestures (Not applied by default, offers suggested & custom)
@@ -1131,7 +1132,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("gestures_desc")
@@ -1208,7 +1209,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 10. Focus Behavior
@@ -1229,7 +1230,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
         Text {
           text: root.tr("autohide_desc")
@@ -1256,7 +1257,7 @@ PopupCard {
     Rectangle {
       width: parent.width
       height: 1
-      color: Util.alpha(Color.foreground, 0.08)
+      color: Util.alpha(Commons.Color.foreground, 0.08)
     }
 
     // 11. Panel Resizing (fixed shortcuts + drag hints; intentionally not
@@ -1270,7 +1271,7 @@ PopupCard {
         font.family: Style.font.family
         font.pixelSize: Style.font.body
         font.bold: true
-        color: Color.foreground
+        color: Commons.Color.foreground
       }
       Text {
         text: root.tr("resize_desc_keys", { inc: "CTRL + SHIFT + +", dec: "CTRL + SHIFT + -" })
@@ -1315,8 +1316,8 @@ PopupCard {
       height: recordCol.implicitHeight + Style.space(32)
       anchors.centerIn: parent
       radius: Style.cornerRadius
-      color: Color.background
-      border.color: Color.accent
+      color: Commons.Color.background
+      border.color: Commons.Color.accent
       border.width: 1
 
       // Key catcher item
@@ -1387,7 +1388,7 @@ PopupCard {
             font.family: Style.font.family
             font.pixelSize: Style.font.heading
             font.bold: true
-            color: Color.foreground
+            color: Commons.Color.foreground
           }
         }
 
@@ -1396,8 +1397,8 @@ PopupCard {
           width: parent.width
           height: 60
           radius: Style.cornerRadius > 0 ? 6 : 0
-          color: Qt.rgba(Color.accent.r, Color.accent.g, Color.accent.b, 0.08)
-          border.color: Color.accent
+          color: Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.08)
+          border.color: Commons.Color.accent
           border.width: 1
 
           Row {
@@ -1408,7 +1409,7 @@ PopupCard {
               text: root.recordedChord ? "⌨" : "⏺"
               font.family: Style.font.family
               font.pixelSize: Style.font.title
-              color: Color.accent
+              color: Commons.Color.accent
               anchors.verticalCenter: parent.verticalCenter
             }
 
@@ -1417,7 +1418,7 @@ PopupCard {
               font.family: Style.font.family
               font.pixelSize: root.recordedChord ? Style.font.heading : Style.font.body
               font.bold: !!root.recordedChord
-              color: root.recordedChord ? Color.foreground : root.secondaryText
+              color: root.recordedChord ? Commons.Color.foreground : root.secondaryText
               anchors.verticalCenter: parent.verticalCenter
             }
           }
@@ -1430,7 +1431,7 @@ PopupCard {
           height: recStatusText.implicitHeight + 16
           radius: Style.cornerRadius > 0 ? 4 : 0
           color: root.recordedConflict ? Qt.rgba(0.9, 0.2, 0.2, 0.15) : Qt.rgba(0.2, 0.8, 0.3, 0.15)
-          border.color: root.recordedConflict ? Color.urgent : Color.accent
+          border.color: root.recordedConflict ? Commons.Color.urgent : Commons.Color.accent
           border.width: 1
 
           Row {
@@ -1442,7 +1443,7 @@ PopupCard {
               text: root.recordedConflict ? "⚠" : "✓"
               font.family: Style.font.family
               font.pixelSize: Style.font.body
-              color: root.recordedConflict ? root.errorText : Color.accent
+              color: root.recordedConflict ? root.errorText : Commons.Color.accent
               anchors.verticalCenter: parent.verticalCenter
             }
 
@@ -1454,7 +1455,7 @@ PopupCard {
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               wrapMode: Text.WordWrap
-              color: root.recordedConflict ? root.errorText : Color.foreground
+              color: root.recordedConflict ? root.errorText : Commons.Color.foreground
               anchors.verticalCenter: parent.verticalCenter
             }
           }
@@ -1471,7 +1472,7 @@ PopupCard {
             font.family: Style.font.family
             font.pixelSize: Style.font.body
             font.bold: true
-            color: Color.foreground
+            color: Commons.Color.foreground
             width: parent.width
             wrapMode: Text.WordWrap
           }
@@ -1575,8 +1576,8 @@ PopupCard {
       height: customGestCol.implicitHeight + Style.space(32)
       anchors.centerIn: parent
       radius: Style.cornerRadius
-      color: Color.background
-      border.color: Color.accent
+      color: Commons.Color.background
+      border.color: Commons.Color.accent
       border.width: 1
 
       Column {
@@ -1590,7 +1591,7 @@ PopupCard {
           font.family: Style.font.family
           font.pixelSize: Style.font.heading
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
 
         Text {
@@ -1635,7 +1636,7 @@ PopupCard {
           height: gestStatusMsgText.implicitHeight + 16
           radius: Style.cornerRadius > 0 ? 4 : 0
           color: root.customGestureConflict ? Qt.rgba(0.9, 0.2, 0.2, 0.15) : Qt.rgba(0.2, 0.8, 0.3, 0.15)
-          border.color: root.customGestureConflict ? Color.urgent : Color.accent
+          border.color: root.customGestureConflict ? Commons.Color.urgent : Commons.Color.accent
           border.width: 1
 
           Row {
@@ -1647,7 +1648,7 @@ PopupCard {
               text: root.customGestureConflict ? "⚠" : "✓"
               font.family: Style.font.family
               font.pixelSize: Style.font.body
-              color: root.customGestureConflict ? root.errorText : Color.accent
+              color: root.customGestureConflict ? root.errorText : Commons.Color.accent
               anchors.verticalCenter: parent.verticalCenter
             }
 
@@ -1659,7 +1660,7 @@ PopupCard {
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               wrapMode: Text.WordWrap
-              color: root.customGestureConflict ? root.errorText : Color.foreground
+              color: root.customGestureConflict ? root.errorText : Commons.Color.foreground
               anchors.verticalCenter: parent.verticalCenter
             }
           }
@@ -1845,8 +1846,8 @@ PopupCard {
       height: Math.min(parent.height - Style.space(40), langModalCol.implicitHeight + Style.space(32))
       anchors.centerIn: parent
       radius: Style.cornerRadius
-      color: Color.background
-      border.color: Color.accent
+      color: Commons.Color.background
+      border.color: Commons.Color.accent
       border.width: 1
 
       Column {
@@ -1868,7 +1869,7 @@ PopupCard {
             font.family: Style.font.family
             font.pixelSize: Style.font.heading
             font.bold: true
-            color: Color.foreground
+            color: Commons.Color.foreground
             anchors.verticalCenter: parent.verticalCenter
           }
         }

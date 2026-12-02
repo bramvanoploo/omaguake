@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "i18n.js" as I18n
 
@@ -22,8 +23,8 @@ Rectangle {
   // Text-role contrast variants: Color.muted/Color.urgent are legible as
   // borders but fail WCAG AA as text on Omarchy's flat themes (see
   // SettingsOverlay.qml for the measured ratios).
-  readonly property color secondaryText: Util.alpha(Color.foreground, 0.72)
-  readonly property color errorText: Qt.lighter(Color.urgent, 1.6)
+  readonly property color secondaryText: Util.alpha(Commons.Color.foreground, 0.72)
+  readonly property color errorText: Qt.lighter(Commons.Color.urgent, 1.6)
 
   // The language can change while the dialog is hidden, so re-evaluate on open.
   LayoutMirroring.enabled: { var _o = root.open; return I18n.isRtl() }
@@ -64,8 +65,8 @@ Rectangle {
     height: Math.min(parent.height - Style.space(32), contentCol.implicitHeight + Style.space(32))
     anchors.centerIn: parent
     radius: Style.cornerRadius
-    color: Color.background
-    border.color: Color.urgent
+    color: Commons.Color.background
+    border.color: Commons.Color.urgent
     border.width: 1
 
     Flickable {
@@ -96,7 +97,7 @@ Rectangle {
             font.family: Style.font.family
             font.pixelSize: Style.font.heading
             font.bold: true
-            color: Color.foreground
+            color: Commons.Color.foreground
             anchors.verticalCenter: parent.verticalCenter
           }
         }
@@ -107,7 +108,7 @@ Rectangle {
           height: msgText.implicitHeight + 16
           radius: Style.cornerRadius > 0 ? 4 : 0
           color: Qt.rgba(0.9, 0.2, 0.2, 0.15)
-          border.color: Color.urgent
+          border.color: Commons.Color.urgent
           border.width: 1
 
           Text {
@@ -131,7 +132,7 @@ Rectangle {
           font.family: Style.font.family
           font.pixelSize: Style.font.bodySmall
           font.bold: true
-          color: Color.foreground
+          color: Commons.Color.foreground
         }
 
         // Action Options (supplied by the caller)

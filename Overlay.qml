@@ -5,6 +5,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "i18n.js" as I18n
 
@@ -84,8 +85,8 @@ Item {
 
   // Text-role contrast variants (muted/urgent tokens fail WCAG AA as text on
   // flat themes; see SettingsOverlay.qml for the measured ratios).
-  readonly property color secondaryText: Util.alpha(Color.foreground, 0.72)
-  readonly property color errorText: Qt.lighter(Color.urgent, 1.6)
+  readonly property color secondaryText: Util.alpha(Commons.Color.foreground, 0.72)
+  readonly property color errorText: Qt.lighter(Commons.Color.urgent, 1.6)
 
   // RTL languages mirror the tab strip and card chrome (config.language is a
   // binding dependency: re-evaluates when the language changes).
@@ -954,7 +955,7 @@ Item {
   }
 
   Connections {
-    target: Color
+    target: Commons.Color
     function onBackgroundChanged() { root.reloadTheme() }
     function onForegroundChanged() { root.reloadTheme() }
   }
@@ -1156,7 +1157,7 @@ Item {
         clip: true
         layer.enabled: container.cardOpacity < 0.999
         layer.effect: ShaderEffect {
-          property color bgColor: Color.background
+          property color bgColor: Commons.Color.background
           property real bgOpacity: container.cardOpacity
           fragmentShader: Qt.resolvedUrl("bg_opacity.frag.qsb")
         }
@@ -1168,7 +1169,7 @@ Item {
         width: parent.width
         height: 38
         y: config.tabsPosition === "top" ? 0 : parent.height - height
-        color: Qt.rgba(Color.background.r * 0.75, Color.background.g * 0.75, Color.background.b * 0.75, 1.0)
+        color: Qt.rgba(Commons.Color.background.r * 0.75, Commons.Color.background.g * 0.75, Commons.Color.background.b * 0.75, 1.0)
         border.width: 0
         topLeftRadius: config.tabsPosition === "top" ? Style.cornerRadius : 0
         topRightRadius: config.tabsPosition === "top" ? Style.cornerRadius : 0
@@ -1229,8 +1230,8 @@ Item {
                 width: Style.space(160)
                 height: 30
                 radius: Style.cornerRadius > 0 ? 4 : 0
-                color: isActive ? Qt.rgba(Color.background.r, Color.background.g, Color.background.b, 0.85) : "transparent"
-                border.color: isActive ? Color.accent : (tabHover.containsMouse ? root.secondaryText : "transparent")
+                color: isActive ? Qt.rgba(Commons.Color.background.r, Commons.Color.background.g, Commons.Color.background.b, 0.85) : "transparent"
+                border.color: isActive ? Commons.Color.accent : (tabHover.containsMouse ? root.secondaryText : "transparent")
                 border.width: 1
 
                 MouseArea {
@@ -1257,7 +1258,7 @@ Item {
                     textFormat: Text.PlainText
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
-                    color: tabItem.isActive ? Color.accent : root.secondaryText
+                    color: tabItem.isActive ? Commons.Color.accent : root.secondaryText
                     anchors.verticalCenter: parent.verticalCenter
                   }
 
@@ -1268,7 +1269,7 @@ Item {
                     font.family: Style.font.family
                     font.pixelSize: Style.font.bodySmall
                     font.bold: tabItem.isActive
-                    color: tabItem.isActive ? Color.foreground : root.secondaryText
+                    color: tabItem.isActive ? Commons.Color.foreground : root.secondaryText
                     anchors.verticalCenter: parent.verticalCenter
                     elide: Text.ElideRight
                     width: Math.max(0, tabContentRow.width - tabIcon.width - tabContentRow.spacing)
@@ -1328,7 +1329,7 @@ Item {
             readonly property bool pinned: !config.autoHideOnFocusLoss
             iconText: "\uf276" // pin (diagonal pushpin)
             iconSize: Style.font.caption
-            foreground: pinned ? Color.accent : Color.foreground
+            foreground: pinned ? Commons.Color.accent : Commons.Color.foreground
             tooltipText: { var _ = config.language; return I18n.t("pin_tooltip") + (pinned ? " " + I18n.t("pin_pinned") : "") }
             onClicked: config.saveSettings({ autoHideOnFocusLoss: !config.autoHideOnFocusLoss })
           }
@@ -1403,7 +1404,7 @@ Item {
           anchors.top: parent.top
           anchors.bottom: parent.bottom
           width: 2
-          color: Color.accent
+          color: Commons.Color.accent
           opacity: 0.75
           visible: root.isWidthGripLive(-1) && (widthGripLeft.containsMouse || widthGripLeft.pressed)
         }
@@ -1428,7 +1429,7 @@ Item {
           anchors.top: parent.top
           anchors.bottom: parent.bottom
           width: 2
-          color: Color.accent
+          color: Commons.Color.accent
           opacity: 0.75
           visible: root.isWidthGripLive(1) && (widthGripRight.containsMouse || widthGripRight.pressed)
         }
@@ -1456,7 +1457,7 @@ Item {
           anchors.right: parent.right
           anchors.bottom: parent.bottom
           height: 2
-          color: Color.accent
+          color: Commons.Color.accent
           opacity: 0.75
           visible: heightGripBottom.containsMouse || heightGripBottom.pressed
         }
@@ -1472,8 +1473,8 @@ Item {
         anchors.bottom: parent.bottom
         anchors.bottomMargin: Style.space(12)
         radius: Style.cornerRadius
-        color: Color.background
-        border.color: Color.accent
+        color: Commons.Color.background
+        border.color: Commons.Color.accent
         border.width: 1
         Row {
           id: installToastRow
@@ -1481,7 +1482,7 @@ Item {
           spacing: Style.space(8)
           Text {
             text: "\u2713"
-            color: Color.accent
+            color: Commons.Color.accent
             font.family: Style.font.family
             font.pixelSize: Style.font.body
             font.bold: true
@@ -1489,7 +1490,7 @@ Item {
           }
           Text {
             text: { var _l = config.language; return I18n.t("install_done") }
-            color: Color.foreground
+            color: Commons.Color.foreground
             font.family: Style.font.family
             font.pixelSize: Style.font.body
             anchors.verticalCenter: parent.verticalCenter

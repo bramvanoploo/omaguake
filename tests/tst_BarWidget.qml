@@ -1,5 +1,6 @@
 import QtQuick
 import QtTest
+import qs.Ui
 
 import ".."
 
@@ -11,6 +12,17 @@ Item {
     Component {
         id: barWidgetComponent
         BarWidgetTestable {}
+    }
+
+    // Real shim PluginBarApi surface; barSize is deliberately unlike the
+    // icon content (~27) so cross-axis assertions prove bar-driven sizing.
+    Component {
+        id: fakeBarComponent
+        PluginBarApi {
+            pluginId: "bramvanoploo.omaguake"
+            moduleName: "BarWidget"
+            barSize: 55
+        }
     }
 
     TestCase {
@@ -73,6 +85,26 @@ Item {
             w.checkAndOpen()
             compare(w.pendingOpen, false)
             compare(w.depDialogOpen, false)
+        }
+
+        function test_slotSizeFollowsBarOrientation() {
+            let w = createTemporaryObject(barWidgetComponent, root)
+            verify(!!w, "Component exists")
+            let fakeBar = createTemporaryObject(fakeBarComponent, root)
+            verify(!!fakeBar, "Fake bar created")
+            w.bar = fakeBar
+            // Contract: the icon slot spans the bar's thickness across the
+            // bar and follows the button's content along it. BarIconButton
+            // already mirrors the bar; the root binding in BarWidget.qml
+            // guards the same contract at either layer.
+            fakeBar.vertical = true
+            compare(w.implicitWidth, fakeBar.barSize)
+            let button = findChild(w, "button")
+            verify(!!button, "Button exists")
+            compare(w.implicitHeight, button.implicitHeight)
+            fakeBar.vertical = false
+            compare(w.implicitHeight, fakeBar.barSize)
+            compare(w.implicitWidth, button.implicitWidth)
         }
     }
 }

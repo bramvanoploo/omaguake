@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "i18n.js" as I18n
 
@@ -38,7 +39,7 @@ PanelWindow {
 
   Rectangle {
     anchors.fill: parent
-    color: Util.alpha(Color.background, 0.75)
+    color: Util.alpha(Commons.Color.background, 0.75)
 
     MouseArea {
       anchors.fill: parent
@@ -53,8 +54,8 @@ PanelWindow {
       width: Math.min(parent.width - Style.space(48), Style.space(500))
       height: card.contentTopInset + card.contentBottomInset + contentColumn.implicitHeight
       anchors.centerIn: parent
-      color: Color.background
-      borderSpec: Border.flat(Color.accent, Style.normalBorderWidth)
+      color: Commons.Color.background
+      borderSpec: Border.flat(Commons.Color.accent, Style.normalBorderWidth)
       padding: Style.space(26)
       radius: Style.cornerRadius
 
@@ -108,14 +109,14 @@ PanelWindow {
               width: Style.space(46)
               height: Style.space(46)
               radius: Style.cornerRadius > 0 ? 8 : 2
-              color: Util.alpha(Color.accent, 0.12)
-              borderSpec: Border.flat(Util.alpha(Color.accent, 0.35), Style.normalBorderWidth)
+              color: Util.alpha(Commons.Color.accent, 0.12)
+              borderSpec: Border.flat(Util.alpha(Commons.Color.accent, 0.35), Style.normalBorderWidth)
               anchors.verticalCenter: parent.verticalCenter
 
               Text {
                 anchors.centerIn: parent
                 text: "\uf489"
-                color: Color.accent
+                color: Commons.Color.accent
                 font.family: Style.font.family
                 font.pixelSize: Style.font.heading * 1.3
               }
@@ -127,7 +128,7 @@ PanelWindow {
 
               Text {
                 text: root.tr("dep_dialog_title")
-                color: Color.foreground
+                color: Commons.Color.foreground
                 font.family: Style.font.family
                 font.pixelSize: Style.font.heading
                 font.weight: Font.DemiBold
@@ -135,7 +136,7 @@ PanelWindow {
 
               Text {
                 text: root.tr("dep_dialog_subtitle")
-                color: Util.alpha(Color.foreground, 0.6)
+                color: Util.alpha(Commons.Color.foreground, 0.6)
                 font.family: Style.font.family
                 font.pixelSize: Style.font.body
               }
@@ -147,8 +148,8 @@ PanelWindow {
             width: parent.width
             implicitHeight: innerCol.implicitHeight + Style.space(24)
             radius: Style.cornerRadius > 0 ? 6 : 0
-            color: Util.alpha(Color.foreground, 0.04)
-            borderSpec: Border.flat(Util.alpha(Color.foreground, 0.12), Style.normalBorderWidth)
+            color: Util.alpha(Commons.Color.foreground, 0.04)
+            borderSpec: Border.flat(Util.alpha(Commons.Color.foreground, 0.12), Style.normalBorderWidth)
             padding: Style.space(12)
 
             Column {
@@ -163,7 +164,7 @@ PanelWindow {
 
                 Text {
                   text: "\uf187"
-                  color: Color.accent
+                  color: Commons.Color.accent
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
                   anchors.verticalCenter: parent.verticalCenter
@@ -171,7 +172,7 @@ PanelWindow {
 
                 Text {
                   text: "qmltermwidget"
-                  color: Color.foreground
+                  color: Commons.Color.foreground
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
                   font.weight: Font.Bold
@@ -187,15 +188,15 @@ PanelWindow {
                   implicitWidth: repoText.implicitWidth + Style.space(12)
                   implicitHeight: repoText.implicitHeight + Style.space(6)
                   radius: Style.cornerRadius > 0 ? 4 : 0
-                  color: Util.alpha(Color.accent, 0.12)
-                  borderSpec: Border.flat(Util.alpha(Color.accent, 0.28), Style.normalBorderWidth)
+                  color: Util.alpha(Commons.Color.accent, 0.12)
+                  borderSpec: Border.flat(Util.alpha(Commons.Color.accent, 0.28), Style.normalBorderWidth)
                   anchors.verticalCenter: parent.verticalCenter
 
                   Text {
                     id: repoText
                     anchors.centerIn: parent
                     text: root.tr("dep_dialog_repo")
-                    color: Color.accent
+                    color: Commons.Color.accent
                     font.family: Style.font.family
                     font.pixelSize: Style.font.body
                     font.weight: Font.Medium
@@ -206,7 +207,7 @@ PanelWindow {
               Text {
                 width: parent.width
                 text: root.tr("dep_dialog_desc")
-                color: Util.alpha(Color.foreground, 0.75)
+                color: Util.alpha(Commons.Color.foreground, 0.75)
                 font.family: Style.font.family
                 font.pixelSize: Style.font.bodySmall
                 wrapMode: Text.WordWrap
@@ -223,7 +224,7 @@ PanelWindow {
             Text {
               width: parent.width
               text: root.tr("dep_dialog_prompt")
-              color: Color.foreground
+              color: Commons.Color.foreground
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               font.weight: Font.Medium
@@ -233,7 +234,7 @@ PanelWindow {
             Text {
               width: parent.width
               text: root.tr("dep_dialog_subtext")
-              color: Util.alpha(Color.foreground, 0.5)
+              color: Util.alpha(Commons.Color.foreground, 0.5)
               font.family: Style.font.family
               font.pixelSize: Style.font.body
               wrapMode: Text.WordWrap
@@ -256,8 +257,8 @@ PanelWindow {
               readonly property bool hovered: cancelMouse.containsMouse
               width: Style.space(105)
               height: Style.space(36)
-              color: (selected || hovered) ? Util.alpha(Color.foreground, 0.12) : "transparent"
-              borderSpec: Border.flat((selected || hovered) ? Color.accent : Util.alpha(Color.foreground, 0.35), Style.normalBorderWidth)
+              color: (selected || hovered) ? Util.alpha(Commons.Color.foreground, 0.12) : "transparent"
+              borderSpec: Border.flat((selected || hovered) ? Commons.Color.accent : Util.alpha(Commons.Color.foreground, 0.35), Style.normalBorderWidth)
               radius: Style.cornerRadius > 0 ? 4 : 0
 
               Behavior on color { ColorAnimation { duration: 120 } }
@@ -268,7 +269,7 @@ PanelWindow {
 
                 Text {
                   text: root.tr("dep_dialog_cancel")
-                  color: Color.foreground
+                  color: Commons.Color.foreground
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
                   font.weight: Font.Medium
@@ -277,7 +278,7 @@ PanelWindow {
 
                 Text {
                   text: "Esc"
-                  color: Util.alpha(Color.foreground, 0.45)
+                  color: Util.alpha(Commons.Color.foreground, 0.45)
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption * 0.85
                   anchors.verticalCenter: parent.verticalCenter
@@ -301,8 +302,8 @@ PanelWindow {
               readonly property bool hovered: installMouse.containsMouse
               width: Style.space(135)
               height: Style.space(36)
-              color: (selected || hovered) ? Color.accent : Util.alpha(Color.accent, 0.88)
-              borderSpec: Border.flat(Color.accent, Style.normalBorderWidth)
+              color: (selected || hovered) ? Commons.Color.accent : Util.alpha(Commons.Color.accent, 0.88)
+              borderSpec: Border.flat(Commons.Color.accent, Style.normalBorderWidth)
               radius: Style.cornerRadius > 0 ? 4 : 0
 
               Behavior on color { ColorAnimation { duration: 120 } }
@@ -313,7 +314,7 @@ PanelWindow {
 
                 Text {
                   text: "\uf019"
-                  color: Color.background || "#0c0d13"
+                  color: Commons.Color.background
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
                   anchors.verticalCenter: parent.verticalCenter
@@ -321,7 +322,7 @@ PanelWindow {
 
                 Text {
                   text: root.tr("dep_dialog_install")
-                  color: Color.background || "#0c0d13"
+                  color: Commons.Color.background
                   font.family: Style.font.family
                   font.pixelSize: Style.font.body
                   font.weight: Font.Bold
@@ -330,7 +331,7 @@ PanelWindow {
 
                 Text {
                   text: "↵"
-                  color: Util.alpha(Color.background || "#0c0d13", 0.6)
+                  color: Util.alpha(Commons.Color.background, 0.6)
                   font.family: Style.font.family
                   font.pixelSize: Style.font.caption * 0.9
                   anchors.verticalCenter: parent.verticalCenter

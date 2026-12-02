@@ -29,8 +29,10 @@ BarWidget {
   property bool isInstalling: false
   property bool pendingOpen: false
 
-  implicitWidth: button.implicitWidth
-  implicitHeight: button.implicitHeight
+  // Orientation-aware slot size: on a vertical bar the icon slot spans the
+  // bar's thickness (barSize) across and iconSlot along, like Spacer.qml.
+  implicitWidth: vertical ? barSize : button.implicitWidth
+  implicitHeight: vertical ? button.implicitHeight : barSize
 
   Process {
     id: checkInstalledProc

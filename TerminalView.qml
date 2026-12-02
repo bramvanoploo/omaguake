@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import QMLTermWidget
 
 Item {
@@ -359,7 +360,7 @@ Item {
     anchors.top: parent.top
     anchors.bottom: parent.bottom
     width: 20
-    color: Color.background
+    color: Commons.Color.background
 
     MouseArea {
       anchors.fill: parent
@@ -376,7 +377,7 @@ Item {
     anchors.top: parent.top
     anchors.bottom: parent.bottom
     width: 20
-    color: Color.background
+    color: Commons.Color.background
 
     MouseArea {
       anchors.fill: parent
@@ -483,14 +484,14 @@ Item {
   // covers the qmltermwidget-level colors (background/foreground/cursor).
   function reloadColorScheme() {
     if (terminal) {
-      if (typeof terminal.setBackgroundColor === "function" && Color.background) {
-        terminal.setBackgroundColor(Color.background)
+      if (typeof terminal.setBackgroundColor === "function" && Commons.Color.background) {
+        terminal.setBackgroundColor(Commons.Color.background)
       }
-      if (typeof terminal.setForegroundColor === "function" && Color.foreground) {
-        terminal.setForegroundColor(Color.foreground)
+      if (typeof terminal.setForegroundColor === "function" && Commons.Color.foreground) {
+        terminal.setForegroundColor(Commons.Color.foreground)
       }
-      if (typeof terminal.setKeyboardCursorColor === "function" && Color.accent) {
-        terminal.setKeyboardCursorColor(false, Color.accent)
+      if (typeof terminal.setKeyboardCursorColor === "function" && Commons.Color.accent) {
+        terminal.setKeyboardCursorColor(false, Commons.Color.accent)
       }
       if (typeof terminal.fillColor !== "undefined") {
         terminal.fillColor = "transparent"
@@ -501,16 +502,16 @@ Item {
   }
 
   Connections {
-    target: Color
+    target: Commons.Color
     function onBackgroundChanged() {
-      if (terminal && typeof terminal.setBackgroundColor === "function" && Color.background) {
-        terminal.setBackgroundColor(Color.background)
+      if (terminal && typeof terminal.setBackgroundColor === "function" && Commons.Color.background) {
+        terminal.setBackgroundColor(Commons.Color.background)
       }
       recolorTimer.restart()
     }
     function onForegroundChanged() {
-      if (terminal && typeof terminal.setForegroundColor === "function" && Color.foreground) {
-        terminal.setForegroundColor(Color.foreground)
+      if (terminal && typeof terminal.setForegroundColor === "function" && Commons.Color.foreground) {
+        terminal.setForegroundColor(Commons.Color.foreground)
       }
       recolorTimer.restart()
     }
