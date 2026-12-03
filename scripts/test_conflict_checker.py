@@ -160,6 +160,25 @@ class TestEnsureBlurRule(unittest.TestCase):
         self.assertFalse(res["success"], res)
         self.assertEqual(self.lua.read_text(), src)
 
+    def test_symlinked_bindings_rewritten_through_the_link(self):
+        # A dotfile tracked in a git repo is commonly a symlink. The update
+        # must change the real file behind it and leave the link intact;
+        # renaming the pathname would silently un-symlink it (review note
+        # on the v1.2.0 marketplace verification).
+        real = pathlib.Path(self.tmp.name) / "tracked-bindings.lua"
+        real.write_text('hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n')
+        self.lua.symlink_to(real)
+        res = cc.ensure_blur_rule()
+        self.assertTrue(res["success"], res)
+        self.assertTrue(self.lua.is_symlink())
+        text = real.read_text()
+        self.assertIn(cc.BLUR_RULE, text)
+        self.assertIn('hl.bind("SUPER + RETURN"', text)
+        res2 = cc.ensure_blur_rule()
+        self.assertTrue(res2["success"])
+        self.assertFalse(res2["changed"])
+        self.assertTrue(self.lua.is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

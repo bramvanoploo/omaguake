@@ -381,6 +381,16 @@ def get_current_omaguake_status():
         "key_suggestions": find_free_suggestions(suggested_chord if s_conflict else "")
     }
 
+def atomic_write(path, content):
+    """Replace `path` by writing a temp file next to the real file and
+    renaming over it. A symlinked path (dotfile tracked in a repo) is
+    resolved first: renaming the pathname would silently swap the symlink
+    for a local copy that stops tracking the user's real file."""
+    target = path.resolve()
+    temp = target.with_suffix(f"{target.suffix}.tmp.{os.getpid()}")
+    temp.write_text(content, encoding="utf-8")
+    temp.replace(target)
+
 def disable_gesture_conflicts_in_configs(target_fingers):
     pattern = re.compile(r'(\n?[ \t]*hl\.gesture\s*\(\s*\{([^}]+)\}\s*\)[ \t]*)', re.DOTALL)
     if not HYPR_DIR.exists():
@@ -410,9 +420,7 @@ def disable_gesture_conflicts_in_configs(target_fingers):
                 if new_content != content:
                     # One-way edit: keep a copy so the user can undo it.
                     shutil.copy2(p, p.with_suffix(p.suffix + ".bak"))
-                    temp_f = p.with_suffix(f".tmp.{os.getpid()}")
-                    temp_f.write_text(new_content, encoding="utf-8")
-                    temp_f.replace(p)
+                    atomic_write(p, new_content)
             except Exception as e:
                 warn(f"could not rewrite gesture conflicts in {p}", e)
 
@@ -454,10 +462,8 @@ def ensure_blur_rule():
     if entries:
         new_content += "\n".join(entries) + "\n"
     new_content += "-- END " + PLUGIN_ID + "\n"
-    temp = BINDINGS_LUA.with_suffix(f".tmp.{os.getpid()}")
     try:
-        temp.write_text(new_content, encoding="utf-8")
-        temp.replace(BINDINGS_LUA)
+        atomic_write(BINDINGS_LUA, new_content)
     except Exception as e:
         # Same reasoning as apply_configuration: a half-written bindings.lua
         # breaks every keybinding, so fail without replacing the file.
@@ -518,10 +524,8 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
     block_lines.append("")
     
     new_content = cleaned + "\n" + "\n".join(block_lines)
-    temp_binding = BINDINGS_LUA.with_suffix(f".tmp.{os.getpid()}")
     try:
-        temp_binding.write_text(new_content, encoding="utf-8")
-        temp_binding.replace(BINDINGS_LUA)
+        atomic_write(BINDINGS_LUA, new_content)
     except Exception as e:
         # No direct-write fallback: a half-written bindings.lua breaks
         # every keybinding on the machine. Fail loudly instead.
