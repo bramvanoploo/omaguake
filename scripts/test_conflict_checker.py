@@ -206,6 +206,92 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertFalse(self.restore_file.exists())
         self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir() if p.name.endswith(".bak")])
 
+    def test_bindings_with_both_own_block_and_gesture_conflict_restores_cleanly(self):
+        # Regression (review finding): bindings.lua sits inside HYPR_DIR, so
+        # apply_configuration can update its own block in bindings.lua AND
+        # comment out a user gesture in bindings.lua in the same run. Both
+        # edits target the same resolved file, so recovery must hold ONE entry
+        # (with the pre-transaction content and latest post-write identity)
+        # and restore cleanly back to the original file without the plugin block.
+        orig_lua = (
+            '-- user bindings + gesture in the same file\n'
+            'hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n'
+            'hl.gesture({ fingers = 3, direction = "down" })\n'
+        )
+        real_lua = pathlib.Path(self.tmp.name) / "tracked-bindings.lua"
+        real_lua.write_text(orig_lua)
+        self.lua.unlink()
+        self.lua.symlink_to(real_lua)
+
+        cfg_fail = pathlib.Path(self.tmp.name) / "z_fail.lua"
+        cfg_fail.write_text('hl.gesture({ fingers = 3, direction = "up" })\n')
+        real_atomic_write = cc.atomic_write
+
+        def fail_second_file(path, content, expected=cc._NO_EXPECTED):
+            if pathlib.Path(path) == cfg_fail:
+                raise PermissionError("simulated failure on z_fail.lua")
+            return real_atomic_write(path, content, expected)
+
+        with mock.patch.object(cc, "atomic_write", fail_second_file):
+            res = cc.apply_configuration(
+                "CTRL + SPACE", True, 3, unbind_key=False, disable_gestures=True
+            )
+
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        self.assertTrue(res["can_restore"])
+
+        state = json.loads(self.restore_file.read_text())
+        self.assertEqual(len(state["files"]), 1)
+        self.assertIn(str(real_lua.resolve()), state["files"])
+
+        r_res = cc.restore_configuration()
+        self.assertTrue(r_res["success"], r_res)
+        self.assertTrue(self.lua.is_symlink())
+        self.assertEqual(real_lua.read_text(), orig_lua)
+        self.assertNotIn("BEGIN bramvanoploo.omaguake", real_lua.read_text())
+        self.assertFalse(self.restore_file.exists())
+        self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir() if p.name.endswith(".bak")])
+
+    def test_successful_reload_with_configerrors_reports_partial_and_keeps_recovery(self):
+        # hyprctl reload exits 0 ("ok") even when Hyprland hits config parse
+        # errors; configerrors -j must be checked before reporting success or
+        # clearing recovery state.
+        orig_lua = self.content()
+
+        def reload_ok_but_configerrors(cmd, **kwargs):
+            if cmd[:2] == ["hyprctl", "reload"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+            if cmd[:2] == ["hyprctl", "configerrors"]:
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout='["Config error in bindings.lua: syntax error"]', stderr=""
+                )
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        with mock.patch.object(cc.subprocess, "run", reload_ok_but_configerrors):
+            res = cc.apply_configuration("CTRL + SPACE", False)
+
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        self.assertFalse(res["reload_ok"])
+        self.assertTrue(res["can_restore"])
+        self.assertIn("syntax error", res["reload_error"])
+        self.assertTrue(self.restore_file.exists())
+
+        # Restoring with clean configerrors succeeds and restores original file.
+        def reload_clean(cmd, **kwargs):
+            if cmd[:2] == ["hyprctl", "reload"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout="ok\n", stderr="")
+            if cmd[:2] == ["hyprctl", "configerrors"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout='[""]\n', stderr="")
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        with mock.patch.object(cc.subprocess, "run", reload_clean):
+            r_res = cc.restore_configuration()
+        self.assertTrue(r_res["success"], r_res)
+        self.assertEqual(self.content(), orig_lua)
+        self.assertFalse(self.restore_file.exists())
+
     def test_failed_hyprctl_reload_reports_partial_and_retry_succeeds(self):
         def failing_reload(*a, **k):
             raise subprocess.CalledProcessError(1, ["hyprctl", "reload"], stderr="socket error")
@@ -284,7 +370,11 @@ class TestCli(unittest.TestCase):
         hyprctl.chmod(0o755)
 
     def test_cli_apply_stdout_clean_when_hyprctl_prints_ok(self):
-        self._install_hyprctl('if [ "$1" = "binds" ]; then echo "[]"; else echo ok; fi\n')
+        self._install_hyprctl(
+            'if [ "$1" = "binds" ]; then echo "[]"; '
+            'elif [ "$1" = "configerrors" ]; then printf \'[\\n\\t""\\n]\\n\'; '
+            'else echo ok; fi\n'
+        )
         (self.hypr_dir / "bindings.lua").write_text("")
         proc = subprocess.run(
             [sys.executable, os.path.join(HERE, "conflict-checker.py"),
@@ -298,7 +388,10 @@ class TestCli(unittest.TestCase):
         self.assertTrue(parsed["success"], parsed)
 
     def test_cli_partial_reload_failure_and_restore(self):
-        self._install_hyprctl('if [ "$1" = "binds" ]; then echo "[]"; else echo "reload err" >&2; exit 1; fi\n')
+        self._install_hyprctl(
+            'if [ "$1" = "binds" ]; then echo "[]"; '
+            'else echo "reload err" >&2; exit 1; fi\n'
+        )
         orig = '-- original bindings\n'
         (self.hypr_dir / "bindings.lua").write_text(orig)
         proc = subprocess.run(
@@ -316,7 +409,10 @@ class TestCli(unittest.TestCase):
         self.assertTrue(parsed["can_restore"])
 
         # Fix hyprctl and restore via CLI
-        self._install_hyprctl('echo ok\n')
+        self._install_hyprctl(
+            'if [ "$1" = "configerrors" ]; then printf \'[\\n\\t""\\n]\\n\'; '
+            'else echo ok; fi\n'
+        )
         r_proc = subprocess.run(
             [sys.executable, os.path.join(HERE, "conflict-checker.py"), "restore"],
             env=self.env,
@@ -327,6 +423,28 @@ class TestCli(unittest.TestCase):
         r_parsed = json.loads(r_proc.stdout)
         self.assertTrue(r_parsed["success"], r_parsed)
         self.assertEqual((self.hypr_dir / "bindings.lua").read_text(), orig)
+
+    def test_cli_apply_fails_when_reload_ok_but_configerrors_nonempty(self):
+        self._install_hyprctl(
+            'if [ "$1" = "binds" ]; then echo "[]"; '
+            'elif [ "$1" = "configerrors" ]; then echo \'["Invalid keybinding in bindings.lua"]\'; '
+            'else echo ok; fi\n'
+        )
+        (self.hypr_dir / "bindings.lua").write_text("-- orig\n")
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "conflict-checker.py"),
+             "apply", "CTRL + SPACE", "0", "3", "0", "0", "0"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        parsed = json.loads(proc.stdout)
+        self.assertFalse(parsed["success"])
+        self.assertTrue(parsed["partial"])
+        self.assertFalse(parsed["reload_ok"])
+        self.assertTrue(parsed["can_restore"])
+        self.assertIn("Invalid keybinding", parsed["reload_error"])
 
 
 class TestEnsureBlurRule(unittest.TestCase):
