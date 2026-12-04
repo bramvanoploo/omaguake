@@ -388,13 +388,25 @@ class ConcurrentEditError(RuntimeError):
     """Raised when a rewrite is about to overwrite a change that landed after
     the file was read; the rewrite is skipped, not applied."""
 
-def _identity(st):
-    """Cheap change-detector identity for a config file. Includes the access
-    metadata (mode, uid, gid) so a permission/ownership restriction applied
-    while we stage is detected too, instead of being overwritten by the
-    looser access we read earlier."""
+def _identity(st, path):
+    """Cheap change-detector identity for a config file. Carries the access
+    metadata (mode, uid, gid) plus the full access ACL bytes: a revoked
+    named ACL entry that leaves the mask alone changes no st_mode bit, so
+    comparing the ACL itself is what detects that restriction - anything
+    less lets the swap restore access that was taken away while we staged."""
+    try:
+        acl = os.getxattr(path, "system.posix_acl_access")
+    except OSError as e:
+        # Same classification as _copy_access: ENODATA/ENOTSUP faithfully
+        # mean "no ACL"; any other error must not be guessed through.
+        if e.errno in (errno.ENODATA, errno.ENOTSUP):
+            acl = None
+        else:
+            raise RuntimeError(
+                f"cannot read the POSIX ACL of {path} ({e}); refusing to "
+                "swallow an access change we could not see") from e
     return (st.st_ino, st.st_mtime_ns, st.st_size,
-            st.st_mode, st.st_uid, st.st_gid)
+            st.st_mode, st.st_uid, st.st_gid, acl)
 
 def _copy_access(src, dst, st=None):
     """Give `dst` the same POSIX access ACL as `src`, or the classic mode bits
@@ -450,15 +462,15 @@ def read_stable(path):
     this read makes the rewrite raise instead of silently clobbering it.
     expected is None for a file that does not exist yet (a fresh create).
     Stat before reading so an edit inside the read window is still detected.
-    shortcut: identity is (ino, mtime_ns, size, mode, uid, gid); a same-size
-    edit within one mtime tick slips it, which an flock would close if this
-    ever matters."""
+    shortcut: identity is (ino, mtime_ns, size, mode, uid, gid, acl-bytes);
+    a same-size edit within one mtime tick slips it, which an flock would
+    close if this ever matters."""
     try:
         st = os.stat(path)
     except FileNotFoundError:
         return "", None
     content = Path(path).read_text(encoding="utf-8")
-    return content, _identity(st)
+    return content, _identity(st, path)
 
 def atomic_write(path, content, expected=None):
     """Replace `path` by writing a temp file next to the real file and
@@ -502,7 +514,7 @@ def atomic_write(path, content, expected=None):
         # instant); shortcut: close the final gap with an flock if it matters.
         if expected is not None:
             try:
-                current = _identity(os.stat(target))
+                current = _identity(os.stat(target), target)
             except FileNotFoundError:
                 current = None
             if current != expected:
@@ -659,14 +671,10 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
         # With unbind, the hl.unbind line emitted in our own block below
         # supersedes conflicting bindings; never edit user files for keys.
         
-    if enable_gestures:
-        if not unbind_conflicts:
-            gest_res = check_gesture_conflict(gesture_fingers)
-            if gest_res["conflict"]:
-                return {"success": False, "error": gest_res["message"]}
-        else:
-            disable_gesture_conflicts_in_configs(gesture_fingers)
-            
+    if enable_gestures and not unbind_conflicts:
+        gest_res = check_gesture_conflict(gesture_fingers)
+        if gest_res["conflict"]:
+            return {"success": False, "error": gest_res["message"]}
     # Update bindings.lua
     BINDINGS_LUA.parent.mkdir(parents=True, exist_ok=True)
     existing, expected = read_stable(BINDINGS_LUA)
@@ -701,7 +709,16 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
         # No direct-write fallback: a half-written bindings.lua breaks
         # every keybinding on the machine. Fail loudly instead.
         return {"success": False, "error": f"Could not update {BINDINGS_LUA}: {e}"}
-    
+
+    if enable_gestures and unbind_conflicts:
+        # Disable the user's conflicting gestures only after our replacement
+        # block is committed: doing it before the write left the gestures
+        # disabled with no replacement when the write failed. If this pass
+        # fails now, the user's gestures stay active next to ours - a visible
+        # conflict to retry, never lost functionality. The pass skips our own
+        # block, so the hl.gesture lines above stay untouched.
+        disable_gesture_conflicts_in_configs(gesture_fingers)
+
     # Reload hyprland
     try:
         subprocess.run(["hyprctl", "reload"], timeout=3)

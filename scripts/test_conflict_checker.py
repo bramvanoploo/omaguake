@@ -114,6 +114,30 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertIn('hl.unbind("CTRL + GRAVE")', text)
         self.assertIn('hl.bind("CTRL + GRAVE"', text)
 
+    def test_gestures_stay_enabled_when_the_write_fails(self):
+        # Ordering (verification finding): our replacement block must be
+        # committed BEFORE the user's conflicting gestures are disabled.
+        # Disabling first left the user gesture-less with no replacement when
+        # the bindings write failed. If the write fails, the user's gestures
+        # must still be active next to (the absence of) ours.
+        cfg = pathlib.Path(self.tmp.name) / "conflicts.lua"
+        cfg.write_text('hl.gesture({ fingers = 3, direction = "down" })\n')
+        p = mock.patch.object(cc, "HYPR_DIR", pathlib.Path(self.tmp.name))
+        p.start()
+        self.addCleanup(p.stop)
+        real_atomic_write = cc.atomic_write
+
+        def fail_our_block(path, content, expected=None):
+            if "-- BEGIN bramvanoploo.omaguake" in content:
+                raise cc.ConcurrentEditError("simulated concurrent edit")
+            return real_atomic_write(path, content, expected)
+
+        with mock.patch.object(cc, "atomic_write", fail_our_block):
+            res = cc.apply_configuration("", True, 3, unbind_conflicts=True)
+        self.assertFalse(res["success"])
+        self.assertIn('hl.gesture({ fingers = 3', cfg.read_text())
+        self.assertNotIn("BEGIN bramvanoploo.omaguake", self.content())
+
 
 class TestEnsureBlurRule(unittest.TestCase):
     def setUp(self):
@@ -432,6 +456,45 @@ class TestConcurrentEditGuard(unittest.TestCase):
                 cc.atomic_write(self.lua, "our stale rewrite\n", expected)
         self.assertEqual(os.stat(self.lua).st_mode & 0o777, 0o400)
         self.assertEqual(self.lua.read_text(), "content\n")
+        self.assertFalse([p for p in self.d.iterdir() if ".tmp." in p.name])
+
+    def test_acl_only_restriction_during_staging_is_caught(self):
+        # A named-user ACL entry tightened rw -> r leaves st_mode untouched
+        # (the mask still says rw), so mode-only identity checks miss it and
+        # the swap would hand the entry its write access back. The identity
+        # carries the full ACL bytes, so this restriction aborts the swap.
+        self.lua.write_text("original\n")
+        os.chmod(self.lua, 0o600)
+        open_acl = acl_bytes([
+            (ACL_USER_OBJ, 0o6, 0), (ACL_USER, 0o6, os.getuid()),
+            (ACL_GROUP_OBJ, 0o0, 0), (ACL_MASK, 0o6, 0), (ACL_OTHER, 0o0, 0)])
+        tight_acl = acl_bytes([
+            (ACL_USER_OBJ, 0o6, 0), (ACL_USER, 0o4, os.getuid()),
+            (ACL_GROUP_OBJ, 0o0, 0), (ACL_MASK, 0o6, 0), (ACL_OTHER, 0o0, 0)])
+        if not set_acl_if_supported(self.lua, open_acl):
+            self.skipTest("filesystem does not support POSIX ACLs")
+        # The kernel normalizes undefined e_ids on setxattr; compare against
+        # the stored form of tight_acl, obtained through a scratch file.
+        scratch = self.d / "tight-normalize"
+        scratch.write_bytes(b"")
+        set_acl_if_supported(scratch, tight_acl)
+        tight_stored = os.getxattr(scratch, "system.posix_acl_access")
+        scratch.unlink()
+        _, expected = cc.read_stable(self.lua)
+        real_mkstemp = cc.tempfile.mkstemp
+
+        def mkstemp_then_tighten(*a, **k):
+            r = real_mkstemp(*a, **k)
+            os.setxattr(self.lua, "system.posix_acl_access", tight_acl)
+            return r
+
+        with mock.patch.object(cc.tempfile, "mkstemp", mkstemp_then_tighten):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(self.lua, "our stale rewrite\n", expected)
+        # The tightened ACL and the old content both survive the refused swap.
+        self.assertEqual(
+            os.getxattr(self.lua, "system.posix_acl_access"), tight_stored)
+        self.assertEqual(self.lua.read_text(), "original\n")
         self.assertFalse([p for p in self.d.iterdir() if ".tmp." in p.name])
 
     def test_ensure_blur_rule_skips_when_file_changes_underneath(self):
