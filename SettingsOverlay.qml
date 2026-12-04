@@ -860,9 +860,11 @@ PanelWindow {
                 root.lastApplyParams = null
                 root.refreshStatus()
               } else {
+                root.hasPendingRestore = res.pending_restore !== false
                 root.applyResultTitle = root.tr("modal_apply_error_title")
                 root.applyResultMessage = res.error || root.tr("apply_tool_failed")
                 root.applyResultDialogOpen = true
+                root.refreshStatus()
               }
             }
           }

@@ -423,19 +423,25 @@ def _identity_to_json(ident):
     ]
 
 
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
 def _identity_from_json(data):
     if data is None:
         return None
-    ino, mtime_ns, size, mode, uid, gid, acl_b64 = data
-    return (
-        int(ino),
-        int(mtime_ns),
-        int(size),
-        int(mode),
-        int(uid),
-        int(gid),
-        base64.b64decode(acl_b64) if acl_b64 is not None else None,
-    )
+    if not isinstance(data, list) or len(data) != 7:
+        raise ValueError("recovery journal identity must be a 7-element list")
+    nums = data[:6]
+    if any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in nums):
+        raise ValueError("recovery journal identity numeric fields must be non-negative integers")
+    acl_b64 = data[6]
+    if acl_b64 is not None:
+        if not isinstance(acl_b64, str):
+            raise ValueError("recovery journal ACL field must be a base64 string or null")
+        acl = base64.b64decode(acl_b64, validate=True)
+    else:
+        acl = None
+    return (nums[0], nums[1], nums[2], nums[3], nums[4], nums[5], acl)
 
 
 def _identity(st, path):
@@ -855,9 +861,49 @@ def _validate_restore_state(state):
     files = state.get("files")
     if not isinstance(files, dict):
         raise ValueError("recovery journal 'files' must be a JSON object")
+    gest_paths = state.get("gestures_updated_paths")
+    if gest_paths is not None and (
+        not isinstance(gest_paths, list) or any(not isinstance(p, str) for p in gest_paths)
+    ):
+        raise ValueError("recovery journal 'gestures_updated_paths' must be a list of strings")
+
     for k, entry in files.items():
-        if not isinstance(k, str) or not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+        if not isinstance(k, str) or not k or not isinstance(entry, dict):
             raise ValueError("recovery journal contains a malformed file entry")
+        if not isinstance(entry.get("path"), str) or not entry["path"]:
+            raise ValueError(f"recovery entry {k!r} missing valid 'path'")
+        if not isinstance(entry.get("resolved"), str) or entry["resolved"] != k:
+            raise ValueError(f"recovery entry {k!r} has mismatched or invalid 'resolved'")
+        existed = entry.get("existed")
+        if not isinstance(existed, bool):
+            raise ValueError(f"recovery entry {k!r} has non-boolean 'existed'")
+        prev_content = entry.get("prev_content")
+        backup = entry.get("backup")
+        if existed:
+            if prev_content is not None and not isinstance(prev_content, str):
+                raise ValueError(f"recovery entry {k!r} has non-string 'prev_content'")
+            if backup is not None and not isinstance(backup, str):
+                raise ValueError(f"recovery entry {k!r} has non-string 'backup'")
+            if prev_content is None and not backup:
+                raise ValueError(f"recovery entry {k!r} missing rollback content/backup")
+        else:
+            if prev_content is not None:
+                raise ValueError(f"recovery entry {k!r} with existed=false must not carry prev_content")
+            if entry.get("expected_before") is not None:
+                raise ValueError(f"recovery entry {k!r} with existed=false must have expected_before=null")
+        for id_field in ("expected_before", "expected_in", "pending_identity", "expected_after"):
+            if id_field in entry and entry[id_field] is not None:
+                _identity_from_json(entry[id_field])
+        for hash_field in ("pending_sha256", "expected_sha256"):
+            if hash_field in entry and entry[hash_field] is not None:
+                hv = entry[hash_field]
+                if not isinstance(hv, str) or not _SHA256_HEX_RE.match(hv):
+                    raise ValueError(f"recovery entry {k!r} has invalid '{hash_field}'")
+        cleanup = entry.get("cleanup_backups")
+        if cleanup is not None and (
+            not isinstance(cleanup, list) or any(not isinstance(b, str) for b in cleanup)
+        ):
+            raise ValueError(f"recovery entry {k!r} has invalid 'cleanup_backups'")
     return state
 
 
@@ -881,8 +927,11 @@ def _clear_restore_state():
         st = os.lstat(state_file)
     except FileNotFoundError:
         return
-    if not stat.S_ISLNK(st.st_mode):
-        os.unlink(state_file)
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError(f"refusing to remove recovery symlink {state_file}; recovery is still pending")
+    if not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"refusing to remove non-regular recovery path {state_file}; recovery is still pending")
+    os.unlink(state_file)
 
 def ensure_blur_rule():
     """Idempotently guarantee the blur layer rule in our bindings.lua block.
@@ -1465,7 +1514,7 @@ def restore_configuration():
                         f"refusing to restore {p}: live file does not match the staged revision")
 
             if needs_restore:
-                if not entry.get("existed", True):
+                if entry["existed"] is False:
                     target = p.resolve()
                     try:
                         live_ident = _identity(os.stat(target), target)
@@ -1558,8 +1607,18 @@ def discard_recovery():
     try:
         _clear_restore_state()
     except Exception as e:
-        return {"success": False, "error": f"Could not discard recovery record: {e}"}
-    return {"success": True, "message": "Recovery record discarded."}
+        return {
+            "success": False,
+            "pending_restore": True,
+            "error": f"Could not discard recovery record; recovery is still pending: {e}",
+        }
+    if _has_pending_restore():
+        return {
+            "success": False,
+            "pending_restore": True,
+            "error": f"Recovery record ({RESTORE_STATE_FILE}) is still present; recovery is still pending.",
+        }
+    return {"success": True, "pending_restore": False, "message": "Recovery record discarded."}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:

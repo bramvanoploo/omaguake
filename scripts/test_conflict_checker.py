@@ -501,6 +501,70 @@ class TestApplyConfiguration(unittest.TestCase):
         res_ok = cc.apply_configuration("CTRL + SPACE", False)
         self.assertTrue(res_ok["success"], res_ok)
 
+    def test_malformed_entry_fields_rejected_before_touching_disk(self):
+        # Finding: a readable JSON journal with malformed entry fields (e.g.
+        # non-boolean existed=0/"false", invalid expected_after, missing rollback
+        # content) must fail validation before Retry replaces it or Restore
+        # deletes an existing config file.
+        orig_lua = self.content()
+        self.restore_file.parent.mkdir(parents=True, exist_ok=True)
+        resolved = str(self.lua.resolve())
+        bad_journals = [
+            {"files": {resolved: {
+                "path": str(self.lua), "resolved": resolved, "existed": 0,
+                "prev_content": None, "expected_before": None,
+            }}},
+            {"files": {resolved: {
+                "path": str(self.lua), "resolved": resolved, "existed": "false",
+                "prev_content": None, "expected_before": None,
+            }}},
+            {"files": {resolved: {
+                "path": str(self.lua), "resolved": resolved, "existed": True,
+                "prev_content": None, "backup": "",
+            }}},
+            {"files": {resolved: {
+                "path": str(self.lua), "resolved": resolved, "existed": True,
+                "prev_content": orig_lua, "expected_after": "not-an-identity",
+            }}},
+            {"files": {resolved: {
+                "path": str(self.lua), "resolved": "/wrong", "existed": True,
+                "prev_content": orig_lua,
+            }}},
+        ]
+        for bad in bad_journals:
+            raw = json.dumps(bad)
+            self.restore_file.write_text(raw)
+            res_retry = cc.apply_configuration("CTRL + SPACE", False, retry=True)
+            self.assertFalse(res_retry["success"])
+            self.assertTrue(res_retry["journal_mismatch"])
+            self.assertFalse(res_retry["can_restore"])
+            self.assertTrue(res_retry["can_discard_recovery"])
+            self.assertEqual(self.restore_file.read_text(), raw)
+            self.assertTrue(self.lua.exists())
+            self.assertEqual(self.content(), orig_lua)
+
+            res_restore = cc.restore_configuration()
+            self.assertFalse(res_restore["success"])
+            self.assertTrue(res_restore["journal_mismatch"])
+            self.assertTrue(self.lua.exists())
+            self.assertEqual(self.content(), orig_lua)
+            self.assertEqual(self.restore_file.read_text(), raw)
+
+    def test_discard_recovery_reports_pending_when_journal_is_symlink(self):
+        # Finding: discard_recovery must not report success when it leaves a
+        # journal symlink in place.
+        target = pathlib.Path(self.tmp.name) / "real-target.json"
+        target.write_text('{"files": {}}\n')
+        self.restore_file.parent.mkdir(parents=True, exist_ok=True)
+        self.restore_file.symlink_to(target)
+
+        d_res = cc.discard_recovery()
+        self.assertFalse(d_res["success"])
+        self.assertTrue(d_res["pending_restore"])
+        self.assertIn("pending", d_res["error"].lower())
+        self.assertTrue(self.restore_file.is_symlink())
+        self.assertTrue(cc.get_current_omaguake_status()["pending_restore"])
+
     def test_intervening_edit_between_plan_and_gesture_rewrite_is_rejected_not_erased(self):
         # Finding: gesture rewrites must bind strictly to their journaled
         # input; an intervening edit after planning must raise
