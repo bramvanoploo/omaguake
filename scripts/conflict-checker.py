@@ -3,6 +3,7 @@ import sys
 import os
 import re
 import json
+import errno
 import stat
 import subprocess
 import tempfile
@@ -387,30 +388,42 @@ class ConcurrentEditError(RuntimeError):
     """Raised when a rewrite is about to overwrite a change that landed after
     the file was read; the rewrite is skipped, not applied."""
 
+def _identity(st):
+    """Cheap change-detector identity for a config file."""
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
 def _copy_access(src, dst, st=None):
-    """Give `dst` the same POSIX access ACL as `src`, falling back to the
-    classic mode bits when src has no ACL. A chmod of st_mode onto an ACL'd
-    file would drop its named user/group entries and, because the group bits
-    of st_mode record the ACL mask (not a real group permission), hand that
-    mask's access to the owning group - so an ACL is carried over in full
-    instead. Raises RuntimeError when an ACL exists but cannot be applied, so
-    a private file is never replaced or copied into a group-readable one."""
+    """Give `dst` the same POSIX access ACL as `src`, or the classic mode bits
+    when src genuinely has no ACL. A chmod of st_mode onto an ACL'd file would
+    drop its named user/group entries and, because the group bits of st_mode
+    record the ACL mask (not a real group permission), hand that mask's access
+    to the owning group - so an ACL is carried over in full instead.
+
+    The ACL's owning-group entry and mask apply to `dst`'s OWNING group, so
+    `dst` must already be owned like `src` before this runs (callers chown).
+    Raises RuntimeError when the ACL cannot be read or applied - including any
+    getxattr error that is not simply "there is no ACL" - because falling back
+    to the mode bits could then silently carry an ACL mask we failed to read."""
     if st is None:
         st = os.stat(src)
     try:
         acl = os.getxattr(src, "system.posix_acl_access")
-    except OSError:
-        acl = None  # no ACL, or a filesystem without xattr support
-    if acl is not None:
-        # setfacl-equivalent: base perms, named entries and mask together,
-        # so no access class widens.
-        try:
-            os.setxattr(dst, "system.posix_acl_access", acl)
-        except OSError as e:
-            raise RuntimeError(
-                f"cannot preserve the POSIX ACL of {src} on {dst} ({e})") from e
-    else:
-        os.chmod(dst, stat.S_IMODE(st.st_mode))
+    except OSError as e:
+        # ENODATA: no ACL. ENOTSUP: filesystem has no ACL/xattr support, so
+        # src cannot carry one either. Both make a plain chmod faithful. Any
+        # other error is a real failure: guessing from st_mode risks applying
+        # a mask we did not read, so refuse instead of falling back.
+        if e.errno in (errno.ENODATA, errno.ENOTSUP):
+            os.chmod(dst, stat.S_IMODE(st.st_mode))
+            return st
+        raise RuntimeError(
+            f"cannot read the POSIX ACL of {src} ({e}); refusing to guess its "
+            "access from the mode bits") from e
+    try:
+        os.setxattr(dst, "system.posix_acl_access", acl)
+    except OSError as e:
+        raise RuntimeError(
+            f"cannot preserve the POSIX ACL of {src} on {dst} ({e})") from e
     return st
 
 def read_stable(path):
@@ -427,7 +440,7 @@ def read_stable(path):
     except FileNotFoundError:
         return "", None
     content = Path(path).read_text(encoding="utf-8")
-    return content, (st.st_ino, st.st_mtime_ns, st.st_size)
+    return content, _identity(st)
 
 def atomic_write(path, content, expected=None):
     """Replace `path` by writing a temp file next to the real file and
@@ -442,30 +455,41 @@ def atomic_write(path, content, expected=None):
     preserved the write is refused rather than replacing the file with a
     broader one. `expected`, from read_stable, is this file's identity when
     the caller read it; if it changed since, raise ConcurrentEditError so a
-    concurrent edit is not silently overwritten (startup rewrites bindings
-    some other process may have edited between our read and this write)."""
+    concurrent edit - including one that lands while we stage the temp file -
+    aborts the write (ConcurrentEditError) instead of being overwritten."""
     target = path.resolve()
     try:
         st = os.stat(target)
     except FileNotFoundError:
         st = None  # fresh file: keep mkstemp's private 0600 default
-    if expected is not None:
-        current = None if st is None else (st.st_ino, st.st_mtime_ns, st.st_size)
-        if current != expected:
-            raise ConcurrentEditError(
-                f"refusing to replace {target}: it changed after it was read")
     fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".tmp.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
         if st is not None:
-            _copy_access(target, tmp_name, st)
+            # Own the temp file as the target is owned BEFORE applying the
+            # ACL: its owning-group entry and mask map to the file's owning
+            # group, so they must land on the target's group, not ours.
             try:
                 os.chown(tmp_name, st.st_uid, st.st_gid)
             except PermissionError as e:
                 raise RuntimeError(
                     f"refusing to replace {target}: owned by uid {st.st_uid}, "
                     "ownership cannot be preserved") from e
+            _copy_access(target, tmp_name, st)
+        # Freshness check immediately before the swap: a concurrent save that
+        # landed while we staged the temp file must be caught, not overwritten.
+        # The rename itself is unconditional, so this stays best-effort
+        # optimistic concurrency (an external editor could still win the last
+        # instant); shortcut: close the final gap with an flock if it matters.
+        if expected is not None:
+            try:
+                current = _identity(os.stat(target))
+            except FileNotFoundError:
+                current = None
+            if current != expected:
+                raise ConcurrentEditError(
+                    f"refusing to replace {target}: it changed after it was read")
         os.replace(tmp_name, target)
     except BaseException:
         try:
@@ -479,11 +503,11 @@ def backup_file(path):
     can be undone. A timestamped name keeps earlier backups instead of
     clobbering one fixed .bak; O_EXCL never follows a pre-existing backup
     symlink, so a planted `foo.lua.bak -> other` cannot be overwritten
-    through us. The source's POSIX access ACL is carried over too (see
-    _copy_access) so a private, ACL'd config's backup cannot become readable
-    by its owning group; if that ACL cannot be applied, the backup is kept
-    private (0600) instead of widened by the ACL mask. mtime matches the
-    source."""
+    through us. The source's ownership is mirrored first and then its POSIX
+    access ACL (see _copy_access), so a private, ACL'd config's backup cannot
+    become readable by the wrong group; if ownership or the ACL cannot be
+    applied, the backup is kept private (0600) rather than widened. mtime
+    matches the source."""
     src = path.resolve()
     try:
         st = os.stat(src)
@@ -503,11 +527,16 @@ def backup_file(path):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(src.read_bytes())
+        # Mirror the source's OWNERSHIP first: an ACL's owning-group entry and
+        # mask apply to the file's owning group, so carrying an ACL over onto a
+        # differently-owned backup would hand its access to our group. If the
+        # ownership can't be matched, the backup cannot safely carry the
+        # source's group access by ACL or by mode bits, so keep it owner-only
+        # (the 0600 it was created with) rather than expose a private config.
         try:
+            os.chown(bak, st.st_uid, st.st_gid)
             _copy_access(src, bak, st)
-        except RuntimeError:
-            # A backup is a safety copy, not a faithful clone: rather than
-            # widen it with the source's ACL mask, keep it owner-only.
+        except (OSError, RuntimeError):
             os.chmod(bak, 0o600)
         os.utime(bak, ns=(st.st_atime_ns, st.st_mtime_ns))
     except BaseException:

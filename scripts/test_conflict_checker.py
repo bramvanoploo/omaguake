@@ -8,6 +8,7 @@ are pinned here against a temp file - no real config is ever touched.
 
 import importlib.util
 import os
+import errno
 import pathlib
 import struct
 import tempfile
@@ -328,6 +329,37 @@ class TestGestureBackup(unittest.TestCase):
         # ACL copied in full: named entry kept, owning group still has no
         # access, mask not handed to the group.
         self.assertEqual(stored, orig)
+        # Ownership is mirrored too, so the ACL's owning-group entry and mask
+        # map to the same group they did on the source (not our creation group).
+        self.assertEqual(os.stat(backups[0]).st_uid, os.stat(cfg).st_uid)
+        self.assertEqual(os.stat(backups[0]).st_gid, os.stat(cfg).st_gid)
+
+    def test_backup_kept_private_when_ownership_unmatchable(self):
+        # If the backup's ownership can't be matched to the source, an ACL (or
+        # the mode bits) would grant group access to the wrong group. The
+        # backup must then stay owner-only, not carry the source's access.
+        cfg = self.hypr / "conflicts.lua"
+        cfg.write_text(self.GESTURE)
+        os.chmod(cfg, 0o640)
+        acl = acl_bytes([
+            (ACL_USER_OBJ, 0o6, 0),
+            (ACL_USER, 0o6, os.getuid()),
+            (ACL_GROUP_OBJ, 0o0, 0),
+            (ACL_MASK, 0o6, 0),
+            (ACL_OTHER, 0o0, 0),
+        ])
+        if not set_acl_if_supported(cfg, acl):
+            self.skipTest("filesystem does not support POSIX ACLs")
+        with mock.patch.object(cc.os, "chown", side_effect=PermissionError):
+            cc.backup_file(cfg)
+        backups = self._backups()
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(os.stat(backups[0]).st_mode & 0o777, 0o600)
+        try:
+            os.getxattr(backups[0], "system.posix_acl_access")
+            self.fail("backup must not carry the ACL when ownership is unmatchable")
+        except OSError as e:
+            self.assertEqual(e.errno, errno.ENODATA)
 
 
 class TestConcurrentEditGuard(unittest.TestCase):
@@ -361,6 +393,25 @@ class TestConcurrentEditGuard(unittest.TestCase):
         cc.atomic_write(self.lua, "new content\n", expected)
         self.assertEqual(self.lua.read_text(), "new content\n")
 
+    def test_change_during_staging_is_caught(self):
+        # The freshness check must sit right before the rename, not only after
+        # the read: a save that lands while the temp file is being staged has
+        # to be seen too, or the rename overwrites it.
+        self.lua.write_text("original\n")
+        content, expected = cc.read_stable(self.lua)
+        real_mkstemp = cc.tempfile.mkstemp
+
+        def mkstemp_then_save(*a, **k):
+            r = real_mkstemp(*a, **k)
+            self.lua.write_text("saved while we were staging\n")
+            return r
+
+        with mock.patch.object(cc.tempfile, "mkstemp", mkstemp_then_save):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(self.lua, "our stale rewrite\n", expected)
+        self.assertEqual(self.lua.read_text(), "saved while we were staging\n")
+        self.assertFalse([p for p in self.d.iterdir() if ".tmp." in p.name])
+
     def test_ensure_blur_rule_skips_when_file_changes_underneath(self):
         # End-to-end startup path: force a change to land between the read and
         # the write and check ensure_blur_rule skips instead of clobbering.
@@ -378,6 +429,40 @@ class TestConcurrentEditGuard(unittest.TestCase):
             res = cc.ensure_blur_rule()
         self.assertFalse(res["success"], res)
         self.assertEqual(self.lua.read_text(), "someone else rewrote this\n")
+
+
+class TestCopyAccess(unittest.TestCase):
+    """_copy_access must distinguish a genuine 'this file has no ACL' answer
+    from an error reading an ACL that may exist: falling back to the mode bits
+    after a real error would silently apply an ACL mask we never read."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        d = pathlib.Path(self.tmp.name)
+        self.src = d / "src"
+        self.src.write_text("x\n")
+        os.chmod(self.src, 0o600)
+        self.dst = d / "dst"
+        self.dst.write_text("y\n")
+
+    def test_real_read_error_refuses_instead_of_guessing(self):
+        before = os.stat(self.dst).st_mode & 0o777
+        with mock.patch.object(cc.os, "getxattr", side_effect=OSError(errno.EIO, "io")):
+            with self.assertRaises(RuntimeError):
+                cc._copy_access(self.src, self.dst)
+        # dst left completely untouched - the source's mode bits were never
+        # applied on a guess.
+        self.assertEqual(os.stat(self.dst).st_mode & 0o777, before)
+
+    def test_no_acl_answers_fall_back_to_mode_bits(self):
+        # ENODATA (no attribute) and ENOTSUP (no ACL support on this fs) both
+        # faithfully mean "no ACL", so copying the mode bits is correct.
+        for en in (errno.ENODATA, errno.ENOTSUP):
+            os.chmod(self.dst, 0o666)
+            with mock.patch.object(cc.os, "getxattr", side_effect=OSError(en, "none")):
+                cc._copy_access(self.src, self.dst)
+            self.assertEqual(os.stat(self.dst).st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":
