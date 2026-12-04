@@ -383,46 +383,83 @@ def get_current_omaguake_status():
         "key_suggestions": find_free_suggestions(suggested_chord if s_conflict else "")
     }
 
-def atomic_write(path, content):
+class ConcurrentEditError(RuntimeError):
+    """Raised when a rewrite is about to overwrite a change that landed after
+    the file was read; the rewrite is skipped, not applied."""
+
+def _copy_access(src, dst, st=None):
+    """Give `dst` the same POSIX access ACL as `src`, falling back to the
+    classic mode bits when src has no ACL. A chmod of st_mode onto an ACL'd
+    file would drop its named user/group entries and, because the group bits
+    of st_mode record the ACL mask (not a real group permission), hand that
+    mask's access to the owning group - so an ACL is carried over in full
+    instead. Raises RuntimeError when an ACL exists but cannot be applied, so
+    a private file is never replaced or copied into a group-readable one."""
+    if st is None:
+        st = os.stat(src)
+    try:
+        acl = os.getxattr(src, "system.posix_acl_access")
+    except OSError:
+        acl = None  # no ACL, or a filesystem without xattr support
+    if acl is not None:
+        # setfacl-equivalent: base perms, named entries and mask together,
+        # so no access class widens.
+        try:
+            os.setxattr(dst, "system.posix_acl_access", acl)
+        except OSError as e:
+            raise RuntimeError(
+                f"cannot preserve the POSIX ACL of {src} on {dst} ({e})") from e
+    else:
+        os.chmod(dst, stat.S_IMODE(st.st_mode))
+    return st
+
+def read_stable(path):
+    """Read a config file and remember its identity so a later atomic_write
+    can tell whether it changed underneath us. Returns (content, expected);
+    pass `expected` back to atomic_write so a concurrent edit that lands after
+    this read makes the rewrite raise instead of silently clobbering it.
+    expected is None for a file that does not exist yet (a fresh create).
+    Stat before reading so an edit inside the read window is still detected.
+    shortcut: identity is (ino, mtime_ns, size); a same-size edit within one
+    mtime tick slips it, which an flock would close if this ever matters."""
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return "", None
+    content = Path(path).read_text(encoding="utf-8")
+    return content, (st.st_ino, st.st_mtime_ns, st.st_size)
+
+def atomic_write(path, content, expected=None):
     """Replace `path` by writing a temp file next to the real file and
     renaming over it. A symlinked path (dotfile tracked in a repo) is
     resolved first: renaming the pathname would silently swap the symlink
     for a local copy that stops tracking the user's real file.
 
-    The temp file is created 0600 via mkstemp (never under the process
-    umask) and inherits the target's exact permissions, so a private
-    config file (e.g. 0600) cannot be broadened by a rewrite. A POSIX
-    access ACL on the target is copied in full: a chmod of st_mode would
-    drop its named user/group entries and, because the group bits of
-    st_mode record the ACL mask (not a real group permission), would also
-    hand that mask access to the owning group. Ownership is restored too.
-    If an ACL or an owner cannot be preserved, the write is refused rather
-    than replacing the file with a broader one."""
+    The temp file is created 0600 via mkstemp (never under the process umask)
+    and inherits the target's permissions (its POSIX access ACL included, see
+    _copy_access) and ownership, so a private config cannot be broadened or
+    have a named entry dropped by a rewrite. If an ACL or owner cannot be
+    preserved the write is refused rather than replacing the file with a
+    broader one. `expected`, from read_stable, is this file's identity when
+    the caller read it; if it changed since, raise ConcurrentEditError so a
+    concurrent edit is not silently overwritten (startup rewrites bindings
+    some other process may have edited between our read and this write)."""
     target = path.resolve()
     try:
         st = os.stat(target)
     except FileNotFoundError:
         st = None  # fresh file: keep mkstemp's private 0600 default
-    try:
-        acl = os.getxattr(target, "system.posix_acl_access")
-    except OSError:
-        acl = None  # no ACL, or a filesystem without xattr support
+    if expected is not None:
+        current = None if st is None else (st.st_ino, st.st_mtime_ns, st.st_size)
+        if current != expected:
+            raise ConcurrentEditError(
+                f"refusing to replace {target}: it changed after it was read")
     fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".tmp.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
         if st is not None:
-            if acl is not None:
-                # setfacl-equivalent: restores owner/group/other base perms,
-                # the named entries and the mask together, so no class widens.
-                try:
-                    os.setxattr(tmp_name, "system.posix_acl_access", acl)
-                except OSError as e:
-                    raise RuntimeError(
-                        f"refusing to replace {target}: it has a POSIX ACL "
-                        f"that cannot be preserved ({e})") from e
-            else:
-                os.chmod(tmp_name, stat.S_IMODE(st.st_mode))
+            _copy_access(target, tmp_name, st)
             try:
                 os.chown(tmp_name, st.st_uid, st.st_gid)
             except PermissionError as e:
@@ -442,7 +479,11 @@ def backup_file(path):
     can be undone. A timestamped name keeps earlier backups instead of
     clobbering one fixed .bak; O_EXCL never follows a pre-existing backup
     symlink, so a planted `foo.lua.bak -> other` cannot be overwritten
-    through us. Mode and mtime match the source (copy2 semantics)."""
+    through us. The source's POSIX access ACL is carried over too (see
+    _copy_access) so a private, ACL'd config's backup cannot become readable
+    by its owning group; if that ACL cannot be applied, the backup is kept
+    private (0600) instead of widened by the ACL mask. mtime matches the
+    source."""
     src = path.resolve()
     try:
         st = os.stat(src)
@@ -462,7 +503,12 @@ def backup_file(path):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(src.read_bytes())
-        os.chmod(bak, stat.S_IMODE(st.st_mode))
+        try:
+            _copy_access(src, bak, st)
+        except RuntimeError:
+            # A backup is a safety copy, not a faithful clone: rather than
+            # widen it with the source's ACL mask, keep it owner-only.
+            os.chmod(bak, 0o600)
         os.utime(bak, ns=(st.st_atime_ns, st.st_mtime_ns))
     except BaseException:
         try:
@@ -478,7 +524,7 @@ def disable_gesture_conflicts_in_configs(target_fingers):
     for p in HYPR_DIR.iterdir():
         if p.is_file() and p.suffix in [".lua", ".conf"] and "bak" not in p.name:
             try:
-                content = p.read_text(encoding="utf-8")
+                content, expected = read_stable(p)
                 def repl(m):
                     full_match = m.group(1)
                     inner = m.group(2)
@@ -500,7 +546,7 @@ def disable_gesture_conflicts_in_configs(target_fingers):
                 if new_content != content:
                     # One-way edit: keep a copy so the user can undo it.
                     backup_file(p)
-                    atomic_write(p, new_content)
+                    atomic_write(p, new_content, expected)
             except Exception as e:
                 warn(f"could not rewrite gesture conflicts in {p}", e)
 
@@ -517,7 +563,7 @@ def ensure_blur_rule():
     if not BINDINGS_LUA.exists():
         return {"success": False, "error": f"{BINDINGS_LUA} not found"}
     try:
-        existing = BINDINGS_LUA.read_text(encoding="utf-8")
+        existing, expected = read_stable(BINDINGS_LUA)
     except Exception as e:
         warn(f"could not read {BINDINGS_LUA}", e)
         return {"success": False, "error": str(e)}
@@ -543,7 +589,7 @@ def ensure_blur_rule():
         new_content += "\n".join(entries) + "\n"
     new_content += "-- END " + PLUGIN_ID + "\n"
     try:
-        atomic_write(BINDINGS_LUA, new_content)
+        atomic_write(BINDINGS_LUA, new_content, expected)
     except Exception as e:
         # Same reasoning as apply_configuration: a half-written bindings.lua
         # breaks every keybinding, so fail without replacing the file.
@@ -576,9 +622,7 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
             
     # Update bindings.lua
     BINDINGS_LUA.parent.mkdir(parents=True, exist_ok=True)
-    existing = ""
-    if BINDINGS_LUA.exists():
-        existing = BINDINGS_LUA.read_text(encoding="utf-8")
+    existing, expected = read_stable(BINDINGS_LUA)
         
     # Remove old block if exists
     cleaned = OWN_BLOCK.sub("\n", existing).strip()
@@ -605,7 +649,7 @@ def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_con
     
     new_content = cleaned + "\n" + "\n".join(block_lines)
     try:
-        atomic_write(BINDINGS_LUA, new_content)
+        atomic_write(BINDINGS_LUA, new_content, expected)
     except Exception as e:
         # No direct-write fallback: a half-written bindings.lua breaks
         # every keybinding on the machine. Fail loudly instead.

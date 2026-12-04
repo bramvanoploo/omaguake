@@ -300,6 +300,85 @@ class TestGestureBackup(unittest.TestCase):
         self.assertEqual(len(second), 2)
         self.assertTrue(any(p in first and p.exists() for p in second))
 
+    def test_backup_carries_source_acl_not_just_mode_bits(self):
+        # Review note: the gesture backup copied the source's st_mode bits but
+        # not its POSIX access ACL, so a backup of an ACL'd private config
+        # became readable by the owning group - the mode's group bits record
+        # the ACL mask, not a real group permission. The backup must carry the
+        # same ACL, byte for byte.
+        cfg = self.hypr / "conflicts.lua"
+        cfg.write_text(self.GESTURE)
+        os.chmod(cfg, 0o600)
+        acl = acl_bytes([
+            (ACL_USER_OBJ, 0o6, 0),
+            (ACL_USER, 0o6, os.getuid()),
+            (ACL_GROUP_OBJ, 0o0, 0),   # owning group: no access
+            (ACL_MASK, 0o6, 0),        # mask rw, so ls would show group bits rw
+            (ACL_OTHER, 0o0, 0),
+        ])
+        if not set_acl_if_supported(cfg, acl):
+            self.skipTest("filesystem does not support POSIX ACLs")
+        orig = os.getxattr(cfg, "system.posix_acl_access")
+
+        cc.disable_gesture_conflicts_in_configs(3)
+
+        backups = self._backups()
+        self.assertEqual(len(backups), 1)
+        stored = os.getxattr(backups[0], "system.posix_acl_access")
+        # ACL copied in full: named entry kept, owning group still has no
+        # access, mask not handed to the group.
+        self.assertEqual(stored, orig)
+
+
+class TestConcurrentEditGuard(unittest.TestCase):
+    """atomic_write must not clobber a concurrent edit made after the file was
+    read. read_stable captures the file's identity and atomic_write refuses
+    (raises) if it changed underneath us, so a startup rewrite of bindings.lua
+    that another process edited in the meantime is skipped, not overwritten."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = pathlib.Path(self.tmp.name)
+        self.lua = self.d / "bindings.lua"
+
+    def test_change_after_read_is_detected_and_not_clobbered(self):
+        self.lua.write_text("original\n")
+        content, expected = cc.read_stable(self.lua)
+        self.assertEqual(content, "original\n")
+        self.assertIsNotNone(expected)
+        # A concurrent editor replaces the file after our read.
+        self.lua.write_text("edited by another process\n")
+        with self.assertRaises(cc.ConcurrentEditError):
+            cc.atomic_write(self.lua, "our stale rewrite\n", expected)
+        # Their edit survives untouched and no temp file was left behind.
+        self.assertEqual(self.lua.read_text(), "edited by another process\n")
+        self.assertFalse([p for p in self.d.iterdir() if ".tmp." in p.name])
+
+    def test_unchanged_file_writes_normally(self):
+        self.lua.write_text("original\n")
+        content, expected = cc.read_stable(self.lua)
+        cc.atomic_write(self.lua, "new content\n", expected)
+        self.assertEqual(self.lua.read_text(), "new content\n")
+
+    def test_ensure_blur_rule_skips_when_file_changes_underneath(self):
+        # End-to-end startup path: force a change to land between the read and
+        # the write and check ensure_blur_rule skips instead of clobbering.
+        self.lua.write_text('hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n')
+        orig_read_stable = cc.read_stable
+
+        def racing_read_stable(path):
+            content, expected = orig_read_stable(path)
+            pathlib.Path(path).write_text("someone else rewrote this\n")
+            return content, expected
+
+        with mock.patch.object(cc, "BINDINGS_LUA", self.lua), \
+             mock.patch.object(cc.subprocess, "run", lambda *a, **k: None), \
+             mock.patch.object(cc, "read_stable", racing_read_stable):
+            res = cc.ensure_blur_rule()
+        self.assertFalse(res["success"], res)
+        self.assertEqual(self.lua.read_text(), "someone else rewrote this\n")
+
 
 if __name__ == "__main__":
     unittest.main()
