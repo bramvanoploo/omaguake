@@ -179,6 +179,31 @@ class TestEnsureBlurRule(unittest.TestCase):
         self.assertFalse(res2["changed"])
         self.assertTrue(self.lua.is_symlink())
 
+    def test_rewrite_preserves_private_mode_and_owner(self):
+        # Review note on v1.2.1: the replacement file used to be created
+        # under the process umask, so rewriting a 0600 bindings.lua (through
+        # its symlink or not) silently broadened it to e.g. 0644. The temp
+        # file must inherit the target's exact mode and ownership instead.
+        real = pathlib.Path(self.tmp.name) / "tracked-bindings.lua"
+        real.write_text('hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n')
+        os.chmod(real, 0o600)
+        self.lua.symlink_to(real)
+        res = cc.ensure_blur_rule()
+        self.assertTrue(res["success"], res)
+        self.assertEqual(os.stat(real).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(real).st_uid, os.getuid())
+        self.assertTrue(self.lua.is_symlink())
+        # No temp file left behind next to the real config.
+        self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir()
+                          if ".tmp." in p.name])
+
+    def test_plain_file_mode_not_broadened(self):
+        self.lua.write_text("x\n")
+        os.chmod(self.lua, 0o640)
+        res = cc.ensure_blur_rule()
+        self.assertTrue(res["success"], res)
+        self.assertEqual(os.stat(self.lua).st_mode & 0o777, 0o640)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,9 @@ import os
 import re
 import json
 import shutil
+import stat
 import subprocess
+import tempfile
 from pathlib import Path
 
 HOME = Path(os.environ.get("HOME", str(Path.home())))
@@ -385,11 +387,37 @@ def atomic_write(path, content):
     """Replace `path` by writing a temp file next to the real file and
     renaming over it. A symlinked path (dotfile tracked in a repo) is
     resolved first: renaming the pathname would silently swap the symlink
-    for a local copy that stops tracking the user's real file."""
+    for a local copy that stops tracking the user's real file.
+
+    The temp file is created 0600 via mkstemp (never under the process
+    umask) and inherits the target's exact permissions, so a private
+    config file (e.g. 0600) cannot be broadened by a rewrite. Ownership
+    is restored too; if that fails the file belongs to someone else and
+    the write is refused rather than taking it over."""
     target = path.resolve()
-    temp = target.with_suffix(f"{target.suffix}.tmp.{os.getpid()}")
-    temp.write_text(content, encoding="utf-8")
-    temp.replace(target)
+    try:
+        st = os.stat(target)
+    except FileNotFoundError:
+        st = None  # fresh file: keep mkstemp's private 0600 default
+    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".tmp.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        if st is not None:
+            os.chmod(tmp_name, stat.S_IMODE(st.st_mode))
+            try:
+                os.chown(tmp_name, st.st_uid, st.st_gid)
+            except PermissionError as e:
+                raise RuntimeError(
+                    f"refusing to replace {target}: owned by uid {st.st_uid}, "
+                    "ownership cannot be preserved") from e
+        os.replace(tmp_name, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 def disable_gesture_conflicts_in_configs(target_fingers):
     pattern = re.compile(r'(\n?[ \t]*hl\.gesture\s*\(\s*\{([^}]+)\}\s*\)[ \t]*)', re.DOTALL)
