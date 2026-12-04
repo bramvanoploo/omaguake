@@ -9,6 +9,7 @@ are pinned here against a temp file - no real config is ever touched.
 import importlib.util
 import os
 import pathlib
+import struct
 import tempfile
 import unittest
 from unittest import mock
@@ -19,6 +20,23 @@ spec = importlib.util.spec_from_file_location(
 )
 cc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cc)
+
+# POSIX ACL tags + xattr layout for building a system.posix_acl_access value.
+# entry = <HHI> (e_tag, e_perm, e_id), preceded by a <I> version (== 2).
+ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER = 0x01, 0x02, 0x04, 0x10, 0x20
+
+
+def acl_bytes(entries):
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+
+
+def set_acl_if_supported(path, value):
+    """Return True if the ACL was installed (fs supports ACLs), False to skip."""
+    try:
+        os.setxattr(path, "system.posix_acl_access", value)
+    except OSError:
+        return False
+    return True
 
 
 class TestNormalizeChord(unittest.TestCase):
@@ -203,6 +221,84 @@ class TestEnsureBlurRule(unittest.TestCase):
         res = cc.ensure_blur_rule()
         self.assertTrue(res["success"], res)
         self.assertEqual(os.stat(self.lua).st_mode & 0o777, 0o640)
+
+    def test_acl_named_entries_are_preserved_not_widened(self):
+        # Review note on the atomic-write hardening: rewriting a file that
+        # carries a POSIX access ACL dropped its named entries, and because
+        # st_mode's group bits record the ACL mask, chmod'ing that mode onto
+        # the fresh temp file handed the owning group the mask's access. The
+        # owning group must keep none of it and the named entry must survive.
+        self.lua.write_text('hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n')
+        os.chmod(self.lua, 0o600)
+        acl = acl_bytes([
+            (ACL_USER_OBJ, 0o6, 0),
+            (ACL_USER, 0o6, os.getuid()),
+            (ACL_GROUP_OBJ, 0o0, 0),   # owning group: no access
+            (ACL_MASK, 0o6, 0),        # mask rw, so ls shows group bits as rw
+            (ACL_OTHER, 0o0, 0),
+        ])
+        if not set_acl_if_supported(self.lua, acl):
+            self.skipTest("filesystem does not support POSIX ACLs")
+        orig = os.getxattr(self.lua, "system.posix_acl_access")
+        res = cc.ensure_blur_rule()
+        self.assertTrue(res["success"], res)
+        # The stored ACL (named entry + mask + base perms) is preserved byte
+        # for byte, so no access class widened and nothing was dropped.
+        self.assertEqual(os.getxattr(self.lua, "system.posix_acl_access"), orig)
+        self.assertIn(cc.BLUR_RULE, self.lua.read_text())
+        self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir()
+                          if ".tmp." in p.name])
+
+
+class TestGestureBackup(unittest.TestCase):
+    """disable_gesture_conflicts_in_configs backs up a config file before it
+    comments out a conflicting gesture. The backup must be exclusive and must
+    not follow a planted backup symlink, and repeated runs must not clobber
+    earlier backups (review note on the marketplace verification)."""
+
+    GESTURE = 'hl.gesture({ fingers = 3, direction = "down" })\n'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.hypr = pathlib.Path(self.tmp.name)
+        p = mock.patch.object(cc, "HYPR_DIR", self.hypr)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _backups(self):
+        return sorted(p for p in self.hypr.iterdir()
+                      if p.name.endswith(".bak") and p.is_file() and not p.is_symlink())
+
+    def test_backup_is_exclusive_and_does_not_follow_planted_symlink(self):
+        cfg = self.hypr / "conflicts.lua"
+        cfg.write_text(self.GESTURE)
+        # A pre-existing fixed-name backup symlink must never be overwritten.
+        secret = self.hypr / "secret"
+        secret.write_text("DO-NOT-TOUCH")
+        (self.hypr / "conflicts.lua.bak").symlink_to(secret)
+
+        cc.disable_gesture_conflicts_in_configs(3)
+
+        self.assertIn("-- Disabled by OmaGuake", cfg.read_text())
+        self.assertTrue((self.hypr / "conflicts.lua.bak").is_symlink())
+        self.assertEqual(secret.read_text(), "DO-NOT-TOUCH")
+        backups = self._backups()
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), self.GESTURE)
+
+    def test_repeated_runs_preserve_earlier_backups(self):
+        cfg = self.hypr / "conflicts.lua"
+        cfg.write_text(self.GESTURE)
+        cc.disable_gesture_conflicts_in_configs(3)
+        first = self._backups()
+        self.assertEqual(len(first), 1)
+        # Re-arm the file and edit again: the older backup must survive.
+        cfg.write_text(self.GESTURE)
+        cc.disable_gesture_conflicts_in_configs(3)
+        second = self._backups()
+        self.assertEqual(len(second), 2)
+        self.assertTrue(any(p in first and p.exists() for p in second))
 
 
 if __name__ == "__main__":

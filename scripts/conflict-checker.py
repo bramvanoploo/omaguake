@@ -3,10 +3,10 @@ import sys
 import os
 import re
 import json
-import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 HOME = Path(os.environ.get("HOME", str(Path.home())))
@@ -391,20 +391,38 @@ def atomic_write(path, content):
 
     The temp file is created 0600 via mkstemp (never under the process
     umask) and inherits the target's exact permissions, so a private
-    config file (e.g. 0600) cannot be broadened by a rewrite. Ownership
-    is restored too; if that fails the file belongs to someone else and
-    the write is refused rather than taking it over."""
+    config file (e.g. 0600) cannot be broadened by a rewrite. A POSIX
+    access ACL on the target is copied in full: a chmod of st_mode would
+    drop its named user/group entries and, because the group bits of
+    st_mode record the ACL mask (not a real group permission), would also
+    hand that mask access to the owning group. Ownership is restored too.
+    If an ACL or an owner cannot be preserved, the write is refused rather
+    than replacing the file with a broader one."""
     target = path.resolve()
     try:
         st = os.stat(target)
     except FileNotFoundError:
         st = None  # fresh file: keep mkstemp's private 0600 default
+    try:
+        acl = os.getxattr(target, "system.posix_acl_access")
+    except OSError:
+        acl = None  # no ACL, or a filesystem without xattr support
     fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".tmp.")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
         if st is not None:
-            os.chmod(tmp_name, stat.S_IMODE(st.st_mode))
+            if acl is not None:
+                # setfacl-equivalent: restores owner/group/other base perms,
+                # the named entries and the mask together, so no class widens.
+                try:
+                    os.setxattr(tmp_name, "system.posix_acl_access", acl)
+                except OSError as e:
+                    raise RuntimeError(
+                        f"refusing to replace {target}: it has a POSIX ACL "
+                        f"that cannot be preserved ({e})") from e
+            else:
+                os.chmod(tmp_name, stat.S_IMODE(st.st_mode))
             try:
                 os.chown(tmp_name, st.st_uid, st.st_gid)
             except PermissionError as e:
@@ -415,6 +433,40 @@ def atomic_write(path, content):
     except BaseException:
         try:
             os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+def backup_file(path):
+    """Exclusive, symlink-safe copy of `path` beside it so a one-way edit
+    can be undone. A timestamped name keeps earlier backups instead of
+    clobbering one fixed .bak; O_EXCL never follows a pre-existing backup
+    symlink, so a planted `foo.lua.bak -> other` cannot be overwritten
+    through us. Mode and mtime match the source (copy2 semantics)."""
+    src = path.resolve()
+    try:
+        st = os.stat(src)
+    except FileNotFoundError:
+        return
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    base = path.with_suffix(path.suffix + f".{stamp}")
+    for n in range(1000):
+        bak = base.with_name(base.name + ("" if n == 0 else f".{n}") + ".bak")
+        try:
+            fd = os.open(str(bak), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise RuntimeError(f"could not create a unique backup beside {path}")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(src.read_bytes())
+        os.chmod(bak, stat.S_IMODE(st.st_mode))
+        os.utime(bak, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except BaseException:
+        try:
+            os.unlink(bak)
         except OSError:
             pass
         raise
@@ -447,7 +499,7 @@ def disable_gesture_conflicts_in_configs(target_fingers):
                 new_content = "".join(parts)
                 if new_content != content:
                     # One-way edit: keep a copy so the user can undo it.
-                    shutil.copy2(p, p.with_suffix(p.suffix + ".bak"))
+                    backup_file(p)
                     atomic_write(p, new_content)
             except Exception as e:
                 warn(f"could not rewrite gesture conflicts in {p}", e)
