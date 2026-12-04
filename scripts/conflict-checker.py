@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import base64
 import sys
 import os
 import re
@@ -15,6 +16,10 @@ HYPR_DIR = HOME / ".config" / "hypr"
 BINDINGS_LUA = HYPR_DIR / "bindings.lua"
 
 PLUGIN_ID = "bramvanoploo.omaguake"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME") or (HOME / ".local" / "state")) / "omarchy" / PLUGIN_ID
+RESTORE_STATE_FILE = STATE_DIR / "pending-restore.json"
+
+HYPR_CONFIG_PRIORITY = ["input.lua", "bindings.lua", "t2-trackpad.lua", "hyprland.lua", "hyprland-gui.lua"]
 
 # Blur rule for the panel's dedicated blur surface (Overlay.qml blurWindow,
 # namespace "omaguake"). Kept in the own block below so apply and ensure-blur
@@ -264,16 +269,25 @@ def extract_gesture_action_description(block):
         return m_act.group(1).strip()
     return ""
 
-def check_gesture_conflict(fingers=3):
-    files_to_check = []
+def _iter_hypr_config_files():
+    """Return active Hyprland config files in deterministic priority order,
+    skipping backup/temp/editor files."""
+    files = []
     if HYPR_DIR.exists():
         for p in HYPR_DIR.iterdir():
-            if p.is_file() and (p.suffix in [".lua", ".conf"]):
-                if not any(p.name.endswith(ext) for ext in [".bak", ".tmp", ".old", "~"]) and "bak" not in p.name:
-                    files_to_check.append(p)
-                    
-    priority = ["input.lua", "bindings.lua", "t2-trackpad.lua", "hyprland.lua", "hyprland-gui.lua"]
-    files_to_check.sort(key=lambda x: priority.index(x.name) if x.name in priority else 99)
+            if p.is_file() and p.suffix in [".lua", ".conf"]:
+                if (
+                    not any(p.name.endswith(ext) for ext in [".bak", ".tmp", ".old", "~"])
+                    and "bak" not in p.name
+                    and ".tmp." not in p.name
+                ):
+                    files.append(p)
+    files.sort(key=lambda x: (HYPR_CONFIG_PRIORITY.index(x.name) if x.name in HYPR_CONFIG_PRIORITY else 99, x.name))
+    return files
+
+
+def check_gesture_conflict(fingers=3):
+    files_to_check = _iter_hypr_config_files()
     
     for f in files_to_check:
         try:
@@ -388,6 +402,39 @@ class ConcurrentEditError(RuntimeError):
     """Raised when a rewrite is about to overwrite a change that landed after
     the file was read; the rewrite is skipped, not applied."""
 
+_NO_EXPECTED = object()
+
+
+def _identity_to_json(ident):
+    if ident is None:
+        return None
+    ino, mtime_ns, size, mode, uid, gid, acl = ident
+    return [
+        ino,
+        mtime_ns,
+        size,
+        mode,
+        uid,
+        gid,
+        base64.b64encode(acl).decode("ascii") if acl is not None else None,
+    ]
+
+
+def _identity_from_json(data):
+    if data is None:
+        return None
+    ino, mtime_ns, size, mode, uid, gid, acl_b64 = data
+    return (
+        int(ino),
+        int(mtime_ns),
+        int(size),
+        int(mode),
+        int(uid),
+        int(gid),
+        base64.b64decode(acl_b64) if acl_b64 is not None else None,
+    )
+
+
 def _identity(st, path):
     """Cheap change-detector identity for a config file. Carries the access
     metadata (mode, uid, gid) plus the full access ACL bytes: a revoked
@@ -472,7 +519,7 @@ def read_stable(path):
     content = Path(path).read_text(encoding="utf-8")
     return content, _identity(st, path)
 
-def atomic_write(path, content, expected=None):
+def atomic_write(path, content, expected=_NO_EXPECTED):
     """Replace `path` by writing a temp file next to the real file and
     renaming over it. A symlinked path (dotfile tracked in a repo) is
     resolved first: renaming the pathname would silently swap the symlink
@@ -484,9 +531,10 @@ def atomic_write(path, content, expected=None):
     have a named entry dropped by a rewrite. If an ACL or owner cannot be
     preserved the write is refused rather than replacing the file with a
     broader one. `expected`, from read_stable, is this file's identity when
-    the caller read it; if it changed since, raise ConcurrentEditError so a
-    concurrent edit - including one that lands while we stage the temp file -
-    aborts the write (ConcurrentEditError) instead of being overwritten."""
+    the caller read it (or None if the file did not exist); if it changed or
+    appeared since, raise ConcurrentEditError so a concurrent edit - including
+    one that lands while we stage the temp file - aborts the write instead of
+    being overwritten. Returns the post-write identity of `target`."""
     target = path.resolve()
     try:
         st = os.stat(target)
@@ -507,12 +555,13 @@ def atomic_write(path, content, expected=None):
                     f"refusing to replace {target}: owned by uid {st.st_uid}, "
                     "ownership cannot be preserved") from e
             _copy_access(target, tmp_name, st)
-        # Freshness check immediately before the swap: a concurrent save that
-        # landed while we staged the temp file must be caught, not overwritten.
+        # Freshness check immediately before the swap: a concurrent save or
+        # fresh creation that landed while we staged the temp file must be
+        # caught, not overwritten.
         # The rename itself is unconditional, so this stays best-effort
         # optimistic concurrency (an external editor could still win the last
         # instant); shortcut: close the final gap with an flock if it matters.
-        if expected is not None:
+        if expected is not _NO_EXPECTED:
             try:
                 current = _identity(os.stat(target), target)
             except FileNotFoundError:
@@ -527,6 +576,7 @@ def atomic_write(path, content, expected=None):
         except OSError:
             pass
         raise
+    return _identity(os.stat(target), target)
 
 def backup_file(path):
     """Exclusive, symlink-safe copy of `path` beside it so a one-way edit
@@ -542,7 +592,7 @@ def backup_file(path):
     try:
         st = os.stat(src)
     except FileNotFoundError:
-        return
+        return None
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
     base = path.with_suffix(path.suffix + f".{stamp}")
     for n in range(1000):
@@ -575,39 +625,115 @@ def backup_file(path):
         except OSError:
             pass
         raise
+    return bak
 
 def disable_gesture_conflicts_in_configs(target_fingers):
     pattern = re.compile(r'(\n?[ \t]*hl\.gesture\s*\(\s*\{([^}]+)\}\s*\)[ \t]*)', re.DOTALL)
-    if not HYPR_DIR.exists():
-        return
-    for p in HYPR_DIR.iterdir():
-        if p.is_file() and p.suffix in [".lua", ".conf"] and "bak" not in p.name:
-            try:
-                content, expected = read_stable(p)
-                def repl(m):
-                    full_match = m.group(1)
-                    inner = m.group(2)
-                    mf = re.search(r'fingers\s*=\s*(\d+)', inner)
-                    if not mf or int(mf.group(1)) != target_fingers:
-                        return full_match
-                    md = re.search(r'direction\s*=\s*[\"\']([^\"\']+)[\"\']', inner)
-                    if not md or md.group(1).lower() not in ["up", "down", "vertical"]:
-                        return full_match
-                    lines = full_match.strip("\n").splitlines()
-                    commented = "\n".join("-- " + l for l in lines)
-                    return "\n-- Disabled by OmaGuake (replaced with OmaGuake gesture)\n" + commented
+    updated = []
+    failed = []
+    for p in _iter_hypr_config_files():
+        bak = None
+        try:
+            content, expected = read_stable(p)
+            def repl(m):
+                full_match = m.group(1)
+                inner = m.group(2)
+                mf = re.search(r'fingers\s*=\s*(\d+)', inner)
+                if not mf or int(mf.group(1)) != target_fingers:
+                    return full_match
+                md = re.search(r'direction\s*=\s*[\"\']([^\"\']+)[\"\']', inner)
+                if not md or md.group(1).lower() not in ["up", "down", "vertical"]:
+                    return full_match
+                lines = full_match.strip("\n").splitlines()
+                commented = "\n".join("-- " + l for l in lines)
+                return "\n-- Disabled by OmaGuake (replaced with OmaGuake gesture)\n" + commented
 
-                parts = OWN_BLOCK_KEEP.split(content)
-                for i in range(len(parts)):
-                    if not parts[i].startswith("-- BEGIN " + PLUGIN_ID):
-                        parts[i] = pattern.sub(repl, parts[i])
-                new_content = "".join(parts)
-                if new_content != content:
-                    # One-way edit: keep a copy so the user can undo it.
-                    backup_file(p)
-                    atomic_write(p, new_content, expected)
-            except Exception as e:
-                warn(f"could not rewrite gesture conflicts in {p}", e)
+            parts = OWN_BLOCK_KEEP.split(content)
+            for i in range(len(parts)):
+                if not parts[i].startswith("-- BEGIN " + PLUGIN_ID):
+                    parts[i] = pattern.sub(repl, parts[i])
+            new_content = "".join(parts)
+            if new_content != content:
+                # One-way edit: keep a copy so the user can undo it.
+                bak = backup_file(p)
+                id_after = atomic_write(p, new_content, expected)
+                updated.append({
+                    "path": str(p),
+                    "backup": str(bak) if bak is not None else "",
+                    "expected_after": _identity_to_json(id_after),
+                })
+        except Exception as e:
+            if bak is not None:
+                try:
+                    os.unlink(bak)
+                except OSError:
+                    pass
+            warn(f"could not rewrite gesture conflicts in {p}", e)
+            failed.append({"path": str(p), "error": str(e)})
+    return {"updated": updated, "failed": failed}
+
+
+def _run_hyprctl_reload():
+    """Reload Hyprland without polluting JSON stdout; raise or return error."""
+    try:
+        subprocess.run(
+            ["hyprctl", "reload"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=3,
+        )
+        return True, ""
+    except subprocess.CalledProcessError as e:
+        detail = (e.stderr or e.stdout or str(e)).strip()
+        return False, detail or f"hyprctl reload exited with code {e.returncode}"
+    except Exception as e:
+        return False, str(e)
+
+
+def _read_nofollow_text(path):
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def _save_restore_state(state):
+    state_file = Path(RESTORE_STATE_FILE)
+    state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if state_file.is_symlink():
+        raise RuntimeError(f"refusing to write restore state through symlink {state_file}")
+    fd, tmp_name = tempfile.mkstemp(dir=str(state_file.parent), prefix=state_file.name + ".tmp.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        os.replace(tmp_name, state_file)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _load_restore_state():
+    state_file = Path(RESTORE_STATE_FILE)
+    try:
+        st = os.lstat(state_file)
+    except FileNotFoundError:
+        return None
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError(f"refusing to read restore state from symlink {state_file}")
+    return json.loads(_read_nofollow_text(state_file))
+
+
+def _clear_restore_state():
+    state_file = Path(RESTORE_STATE_FILE)
+    try:
+        st = os.lstat(state_file)
+    except FileNotFoundError:
+        return
+    if not stat.S_ISLNK(st.st_mode):
+        os.unlink(state_file)
 
 def ensure_blur_rule():
     """Idempotently guarantee the blur layer rule in our bindings.lua block.
@@ -653,79 +779,288 @@ def ensure_blur_rule():
         # Same reasoning as apply_configuration: a half-written bindings.lua
         # breaks every keybinding, so fail without replacing the file.
         return {"success": False, "error": f"Could not update {BINDINGS_LUA}: {e}"}
-    try:
-        subprocess.run(["hyprctl", "reload"], timeout=3)
-    except Exception as e:
-        warn("hyprctl reload failed; blur applies on next Hyprland reload", e)
-    return {"success": True, "changed": True}
+    reload_ok, reload_err = _run_hyprctl_reload()
+    if not reload_ok:
+        warn(f"hyprctl reload failed ({reload_err}); blur applies on next Hyprland reload")
+        return {"success": False, "changed": True, "reload_ok": False, "error": f"Hyprland reload failed: {reload_err}"}
+    return {"success": True, "changed": True, "reload_ok": True}
 
-def apply_configuration(keychord, enable_gestures, gesture_fingers=3, unbind_conflicts=False):
+def apply_configuration(
+    keychord,
+    enable_gestures,
+    gesture_fingers=3,
+    unbind_key=False,
+    disable_gestures=False,
+    retry=False,
+):
     norm_chord = ""
     if keychord and keychord.strip() and keychord.strip().lower() not in ["none", ""]:
         norm_chord, _, _ = normalize_key_chord(keychord)
-        # If not unbinding, verify conflicts
-        if not unbind_conflicts:
+        if not norm_chord:
+            return {"success": False, "partial": False, "error": "Invalid keybinding string."}
+        # If not unbinding key conflicts, verify key conflicts.
+        if not unbind_key:
             key_res = check_key_conflict(norm_chord)
             if key_res["conflict"]:
-                return {"success": False, "error": key_res["message"]}
-        # With unbind, the hl.unbind line emitted in our own block below
+                return {"success": False, "partial": False, "conflict_type": "key", "error": key_res["message"]}
+        # With unbind_key, the hl.unbind line emitted in our own block below
         # supersedes conflicting bindings; never edit user files for keys.
-        
-    if enable_gestures and not unbind_conflicts:
-        gest_res = check_gesture_conflict(gesture_fingers)
-        if gest_res["conflict"]:
-            return {"success": False, "error": gest_res["message"]}
-    # Update bindings.lua
-    BINDINGS_LUA.parent.mkdir(parents=True, exist_ok=True)
-    existing, expected = read_stable(BINDINGS_LUA)
-        
+
+    if enable_gestures:
+        if gesture_fingers not in (3, 4):
+            return {"success": False, "partial": False, "error": f"Unsupported gesture finger count: {gesture_fingers}."}
+        if not disable_gestures:
+            gest_res = check_gesture_conflict(gesture_fingers)
+            if gest_res["conflict"]:
+                return {"success": False, "partial": False, "conflict_type": "gesture", "error": gest_res["message"]}
+
+    # Read bindings.lua safely before touching anything on disk.
+    try:
+        BINDINGS_LUA.parent.mkdir(parents=True, exist_ok=True)
+        existing, expected = read_stable(BINDINGS_LUA)
+    except Exception as e:
+        return {"success": False, "partial": False, "error": f"Could not read {BINDINGS_LUA}: {e}"}
+
+    # Preserve an already-present hl.unbind for the same chord when editing
+    # unrelated settings (e.g. toggling gestures with unbind_key=False),
+    # without ever emitting a new unbind unless unbind_key=True.
+    m_blk = OWN_BLOCK_INNER.search(existing)
+    existing_inner = m_blk.group(1) if m_blk else ""
+    current_own_chord = ""
+    has_own_unbind = False
+    if existing_inner:
+        m_own = HL_BIND_RE.search(existing_inner)
+        if m_own:
+            current_own_chord = normalize_key_chord(m_own.group(1))[0] or ""
+        if current_own_chord:
+            for line in existing_inner.splitlines():
+                m_unb = re.match(r'\s*hl\.unbind\(\s*["\']([^"\']+)["\']\s*\)', line)
+                if m_unb and (normalize_key_chord(m_unb.group(1))[0] or "") == current_own_chord:
+                    has_own_unbind = True
+                    break
+
     # Remove old block if exists
     cleaned = OWN_BLOCK.sub("\n", existing).strip()
-    
+
     block_lines = [
         "",
         "-- BEGIN bramvanoploo.omaguake",
         BLUR_RULE,
     ]
+    emit_unbind = bool(norm_chord) and (unbind_key or (has_own_unbind and norm_chord == current_own_chord))
     if norm_chord:
-        if unbind_conflicts:
+        if emit_unbind:
             block_lines.append(f'hl.unbind("{norm_chord}")')
         # dont_inhibit: let this bind fire even while OmaGuake's ShortcutInhibitor is active,
         # so the same chord also closes the panel (and never reaches the terminal / fcitx5).
         block_lines.append(f'hl.bind("{norm_chord}", hl.dsp.global("bramvanoploo.omaguake:toggle"), {{ dont_inhibit = true }})')
-        
+
     if enable_gestures:
         block_lines.append(f'-- OmaGuake Gestures: {gesture_fingers}-finger swipe down to show, swipe up to hide')
         block_lines.append(f'hl.gesture({{ fingers = {gesture_fingers}, direction = "down", action = function() hl.dispatch(hl.dsp.global("bramvanoploo.omaguake:show")) end, disable_inhibit = true }})')
         block_lines.append(f'hl.gesture({{ fingers = {gesture_fingers}, direction = "up", action = function() hl.dispatch(hl.dsp.global("bramvanoploo.omaguake:hide")) end, disable_inhibit = true }})')
-        
+
     block_lines.append("-- END bramvanoploo.omaguake")
     block_lines.append("")
-    
-    new_content = cleaned + "\n" + "\n".join(block_lines)
-    try:
-        atomic_write(BINDINGS_LUA, new_content, expected)
-    except Exception as e:
-        # No direct-write fallback: a half-written bindings.lua breaks
-        # every keybinding on the machine. Fail loudly instead.
-        return {"success": False, "error": f"Could not update {BINDINGS_LUA}: {e}"}
 
-    if enable_gestures and unbind_conflicts:
+    new_content = cleaned + "\n" + "\n".join(block_lines)
+
+    prev_restore = None
+    if retry:
+        try:
+            prev_restore = _load_restore_state()
+        except Exception:
+            prev_restore = None
+
+    bindings_updated = False
+    bindings_id_after = expected
+    if expected is None or new_content != existing:
+        try:
+            bindings_id_after = atomic_write(BINDINGS_LUA, new_content, expected)
+            bindings_updated = True
+        except Exception as e:
+            # No direct-write fallback: a half-written bindings.lua breaks
+            # every keybinding on the machine. Fail loudly instead.
+            return {"success": False, "partial": False, "error": f"Could not update {BINDINGS_LUA}: {e}"}
+
+    gestures_updated = []
+    gestures_failed = []
+    if enable_gestures and disable_gestures:
         # Disable the user's conflicting gestures only after our replacement
         # block is committed: doing it before the write left the gestures
-        # disabled with no replacement when the write failed. If this pass
-        # fails now, the user's gestures stay active next to ours - a visible
-        # conflict to retry, never lost functionality. The pass skips our own
-        # block, so the hl.gesture lines above stay untouched.
-        disable_gesture_conflicts_in_configs(gesture_fingers)
+        # disabled with no replacement when the write failed. The pass skips
+        # our own block, so the hl.gesture lines above stay untouched.
+        gest_res = disable_gesture_conflicts_in_configs(gesture_fingers)
+        gestures_updated = gest_res["updated"]
+        gestures_failed = gest_res["failed"]
 
     # Reload hyprland
+    reload_ok, reload_err = _run_hyprctl_reload()
+    if not reload_ok:
+        warn(f"hyprctl reload failed: {reload_err}")
+
+    if gestures_failed or not reload_ok:
+        # Build/merge restoration state so the user can retry or revert cleanly.
+        restore_state = prev_restore if (retry and prev_restore) else {}
+        if "bindings" not in restore_state and bindings_updated:
+            restore_state["bindings"] = {
+                "path": str(BINDINGS_LUA),
+                "existed": expected is not None,
+                "prev_content": existing if expected is not None else None,
+                "expected_after": _identity_to_json(bindings_id_after),
+            }
+        elif "bindings" in restore_state and bindings_updated:
+            restore_state["bindings"]["expected_after"] = _identity_to_json(bindings_id_after)
+
+        existing_gests = {g["path"]: g for g in restore_state.get("gestures", [])}
+        for g in gestures_updated:
+            if g["path"] not in existing_gests:
+                existing_gests[g["path"]] = g
+            else:
+                existing_gests[g["path"]]["expected_after"] = g["expected_after"]
+        if existing_gests:
+            restore_state["gestures"] = list(existing_gests.values())
+
+        can_restore = bool(restore_state.get("bindings") or restore_state.get("gestures"))
+        if can_restore:
+            try:
+                _save_restore_state(restore_state)
+            except Exception as e:
+                warn("could not persist restore state", e)
+                can_restore = False
+
+        errs = []
+        if gestures_failed:
+            errs.append("; ".join(f"{Path(item['path']).name}: {item['error']}" for item in gestures_failed))
+        if not reload_ok:
+            errs.append(f"Hyprland reload failed: {reload_err}")
+        err_msg = " ".join(errs)
+        return {
+            "success": False,
+            "partial": True,
+            "bindings_updated": bindings_updated or bool(restore_state.get("bindings")),
+            "gestures_updated": list(existing_gests.keys()) if existing_gests else [g["path"] for g in gestures_updated],
+            "gestures_failed": gestures_failed,
+            "reload_ok": reload_ok,
+            "reload_error": reload_err,
+            "can_restore": can_restore,
+            "error": err_msg,
+            "message": err_msg,
+        }
+
     try:
-        subprocess.run(["hyprctl", "reload"], timeout=3)
+        _clear_restore_state()
     except Exception as e:
-        warn("hyprctl reload failed; bindings apply on next Hyprland reload", e)
-        
-    return {"success": True, "message": "OmaGuake bindings updated successfully."}
+        warn("could not clear restore state", e)
+
+    return {
+        "success": True,
+        "partial": False,
+        "bindings_updated": bindings_updated,
+        "gestures_updated": [g["path"] for g in gestures_updated],
+        "reload_ok": True,
+        "message": "OmaGuake bindings updated successfully.",
+    }
+
+
+def restore_configuration():
+    """Restore bindings.lua and any modified gesture configs from the last
+    partial apply_configuration run."""
+    try:
+        state = _load_restore_state()
+    except Exception as e:
+        return {"success": False, "error": f"Could not read restore state: {e}"}
+    if not state:
+        return {"success": False, "error": "No pending configuration changes to restore."}
+
+    restored = []
+    failed = []
+    remaining_gestures = []
+
+    for entry in state.get("gestures", []):
+        p = Path(entry["path"])
+        bak = Path(entry["backup"]) if entry.get("backup") else None
+        try:
+            if bak is None or not bak.exists() or bak.is_symlink():
+                raise RuntimeError(f"backup {bak} is missing or unsafe")
+            bak_content = _read_nofollow_text(bak)
+            _, current_expected = read_stable(p)
+            exp_after = _identity_from_json(entry.get("expected_after"))
+            if exp_after is not None and current_expected != exp_after:
+                raise ConcurrentEditError(
+                    f"refusing to restore {p}: it changed after OmaGuake modified it")
+            atomic_write(p, bak_content, current_expected)
+            try:
+                os.unlink(bak)
+            except OSError:
+                pass
+            restored.append(str(p))
+        except Exception as e:
+            failed.append({"path": str(p), "error": str(e)})
+            remaining_gestures.append(entry)
+
+    remaining_bindings = None
+    b_entry = state.get("bindings")
+    if b_entry:
+        b_path = Path(b_entry["path"])
+        try:
+            _, current_expected = read_stable(b_path)
+            exp_after = _identity_from_json(b_entry.get("expected_after"))
+            if exp_after is not None and current_expected != exp_after:
+                raise ConcurrentEditError(
+                    f"refusing to restore {b_path}: it changed after OmaGuake modified it")
+            if b_entry.get("existed"):
+                atomic_write(b_path, b_entry.get("prev_content") or "", current_expected)
+            else:
+                target = b_path.resolve()
+                if target.exists():
+                    os.unlink(target)
+            restored.append(str(b_path))
+        except Exception as e:
+            failed.append({"path": str(b_path), "error": str(e)})
+            remaining_bindings = b_entry
+
+    if failed:
+        new_state = {}
+        if remaining_bindings:
+            new_state["bindings"] = remaining_bindings
+        if remaining_gestures:
+            new_state["gestures"] = remaining_gestures
+        try:
+            _save_restore_state(new_state)
+        except Exception as e:
+            warn("could not update restore state", e)
+        err_msg = "; ".join(f"{Path(item['path']).name}: {item['error']}" for item in failed)
+        return {
+            "success": False,
+            "restored": restored,
+            "failed": failed,
+            "reload_ok": False,
+            "error": err_msg,
+        }
+
+    try:
+        _clear_restore_state()
+    except Exception as e:
+        warn("could not clear restore state", e)
+
+    reload_ok, reload_err = _run_hyprctl_reload()
+    if not reload_ok:
+        return {
+            "success": False,
+            "files_restored": True,
+            "restored": restored,
+            "failed": [],
+            "reload_ok": False,
+            "error": f"Files restored, but Hyprland reload failed: {reload_err}",
+        }
+
+    return {
+        "success": True,
+        "restored": restored,
+        "reload_ok": True,
+        "message": "Previous configuration restored.",
+    }
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
@@ -754,15 +1089,36 @@ if __name__ == "__main__":
         f_count = 3
         if len(sys.argv) > 4 and sys.argv[4].isdigit():
             f_count = int(sys.argv[4])
-        unbind_conf = False
+        unbind_key = False
         if len(sys.argv) > 5:
-            unbind_conf = sys.argv[5].lower() in ["1", "true", "yes"]
-        res = apply_configuration(chord, enable_gest, f_count, unbind_conf)
+            unbind_key = sys.argv[5].lower() in ["1", "true", "yes"]
+        disable_gest = False
+        if len(sys.argv) > 6:
+            disable_gest = sys.argv[6].lower() in ["1", "true", "yes"]
+        is_retry = False
+        if len(sys.argv) > 7:
+            is_retry = sys.argv[7].lower() in ["1", "true", "yes"]
+        res = apply_configuration(
+            chord,
+            enable_gest,
+            f_count,
+            unbind_key=unbind_key,
+            disable_gestures=disable_gest,
+            retry=is_retry,
+        )
+        print(json.dumps(res))
+        if not res.get("success"):
+            sys.exit(1)
+    elif action == "restore":
+        res = restore_configuration()
         print(json.dumps(res))
         if not res.get("success"):
             sys.exit(1)
     elif action == "ensure-blur":
-        print(json.dumps(ensure_blur_rule()))
+        res = ensure_blur_rule()
+        print(json.dumps(res))
+        if not res.get("success"):
+            sys.exit(1)
     else:
         print(json.dumps({"error": f"Unknown action: {action}"}))
         sys.exit(1)

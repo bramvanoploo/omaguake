@@ -77,6 +77,13 @@ PanelWindow {
   // Gestures Conflict Dialog state
   property bool gestureConflictDialogOpen: false
 
+  // Partial / Failed Apply Recovery Dialog state
+  property bool applyResultDialogOpen: false
+  property bool applyResultPartial: false
+  property bool applyResultCanRestore: false
+  property string applyResultTitle: ""
+  property string applyResultMessage: ""
+
   // Language Dialog state
   property bool languageDialogOpen: false
 
@@ -161,6 +168,7 @@ PanelWindow {
       customGesturesDialogOpen = false
       keyConflictDialogOpen = false
       gestureConflictDialogOpen = false
+      applyResultDialogOpen = false
       languageDialogOpen = false
     }
   }
@@ -258,39 +266,111 @@ PanelWindow {
   property bool prevGesturesEnabled: false
   property int prevGestureFingers: 3
   property bool pendingGestureApply: false
+  property bool isApplying: false
+  property var lastApplyParams: null
 
-  function applyKeybindingDirectly(chord, unbind) {
+  function _baseName(p) {
+    var s = String(p || "")
+    var idx = s.lastIndexOf("/")
+    return idx >= 0 ? s.slice(idx + 1) : s
+  }
+
+  function formatApplyFailure(res) {
+    var lines = []
+    if (res.bindings_updated === true) {
+      lines.push(root.tr("modal_apply_partial_bindings_ok"))
+    }
+    if (res.gestures_updated && res.gestures_updated.length > 0) {
+      var names = []
+      for (var i = 0; i < res.gestures_updated.length; i++) {
+        names.push(_baseName(res.gestures_updated[i]))
+      }
+      lines.push(root.tr("modal_apply_partial_gestures_ok", { files: names.join(", ") }))
+    }
+    if (res.gestures_failed && res.gestures_failed.length > 0) {
+      var failParts = []
+      for (var j = 0; j < res.gestures_failed.length; j++) {
+        var f = res.gestures_failed[j]
+        failParts.push(_baseName(f.path) + " (" + (f.error || "error") + ")")
+      }
+      lines.push(root.tr("modal_apply_partial_gestures_fail", { details: failParts.join("; ") }))
+    }
+    if (res.reload_ok === false) {
+      lines.push(root.tr("modal_apply_partial_reload_fail", { error: res.reload_error || res.error || "reload failed" }))
+    }
+    if (lines.length === 0) {
+      return res.error || root.tr("apply_tool_failed")
+    }
+    return lines.join("\n")
+  }
+
+  function _runApplyCommand(params, isRetry) {
     if (!configManager) return
-    prevKeybinding = currentKeybinding
-    pendingGestureApply = false
-    currentKeybinding = chord
+    root.isApplying = true
     applyProc.command = [
       configManager.conflictCheckerScript,
       "apply",
-      chord,
-      gesturesEnabled ? "1" : "0",
-      String(gestureFingers),
-      unbind ? "1" : "0"
+      params.chord,
+      params.gesturesEnabled ? "1" : "0",
+      String(params.gestureFingers),
+      params.unbindKey ? "1" : "0",
+      params.disableGestures ? "1" : "0",
+      isRetry ? "1" : "0"
     ]
     applyProc.running = true
   }
 
-  function applyGesturesDirectly(enabled, fingers, unbind) {
-    if (!configManager) return
+  function applyKeybindingDirectly(chord, unbindKey) {
+    if (!configManager || root.isApplying) return
+    prevKeybinding = currentKeybinding
+    prevGesturesEnabled = gesturesEnabled
+    prevGestureFingers = gestureFingers
+    pendingGestureApply = false
+    var params = {
+      chord: chord,
+      gesturesEnabled: gesturesEnabled,
+      gestureFingers: gestureFingers,
+      unbindKey: !!unbindKey,
+      disableGestures: false
+    }
+    lastApplyParams = params
+    currentKeybinding = chord
+    _runApplyCommand(params, false)
+  }
+
+  function applyGesturesDirectly(enabled, fingers, disableGestures) {
+    if (!configManager || root.isApplying) return
+    prevKeybinding = currentKeybinding
     prevGesturesEnabled = gesturesEnabled
     prevGestureFingers = gestureFingers
     pendingGestureApply = true
-    gesturesEnabled = enabled
+    var params = {
+      chord: currentKeybinding,
+      gesturesEnabled: !!enabled,
+      gestureFingers: fingers,
+      unbindKey: false,
+      disableGestures: !!disableGestures
+    }
+    lastApplyParams = params
+    gesturesEnabled = !!enabled
     gestureFingers = fingers
-    applyProc.command = [
-      configManager.conflictCheckerScript,
-      "apply",
-      currentKeybinding,
-      enabled ? "1" : "0",
-      String(fingers),
-      unbind ? "1" : "0"
-    ]
-    applyProc.running = true
+    _runApplyCommand(params, false)
+  }
+
+  function retryLastApply() {
+    if (!configManager || root.isApplying || !root.lastApplyParams) return
+    root.applyResultDialogOpen = false
+    root.currentKeybinding = root.lastApplyParams.chord
+    root.gesturesEnabled = root.lastApplyParams.gesturesEnabled
+    root.gestureFingers = root.lastApplyParams.gestureFingers
+    _runApplyCommand(root.lastApplyParams, true)
+  }
+
+  function restorePendingConfig() {
+    if (!configManager || root.isApplying) return
+    root.isApplying = true
+    restoreProc.command = [configManager.conflictCheckerScript, "restore"]
+    restoreProc.running = true
   }
 
   function saveToConfig() {
@@ -551,7 +631,7 @@ PanelWindow {
         Shortcut {
           sequence: "Escape"
           enabled: root.open && !root.recordingDialogOpen && !root.keyConflictDialogOpen
-            && !root.gestureConflictDialogOpen && !root.languageDialogOpen
+            && !root.gestureConflictDialogOpen && !root.applyResultDialogOpen && !root.languageDialogOpen
           onActivated: {
             if (root.customGesturesDialogOpen)
               root.customGesturesDialogOpen = false
@@ -618,31 +698,88 @@ PanelWindow {
 
         Process {
           id: applyProc
+          objectName: "applyProc"
           stdout: StdioCollector {
+            objectName: "applyProcStdout"
             onStreamFinished: {
+              root.isApplying = false
               var res = {}
               try { res = JSON.parse(String(text || "")) } catch(e) {}
               if (res.success === true) {
+                root.applyResultDialogOpen = false
+                root.applyResultCanRestore = false
+                root.lastApplyParams = null
                 root.saveToConfig()
+                root.refreshStatus()
+                return
+              }
+              if (res.partial === true) {
+                // Disk state changed partially (e.g. bindings.lua updated,
+                // gesture rewrite partial/failed, or hyprctl reload failed):
+                // never persist success in settings.json; surface the partial
+                // result and let the user retry or restore.
+                root.applyResultPartial = true
+                root.applyResultCanRestore = res.can_restore === true
+                root.applyResultTitle = root.tr("modal_apply_partial_title")
+                root.applyResultMessage = root.formatApplyFailure(res)
+                root.applyResultDialogOpen = true
+                root.refreshStatus()
+                return
+              }
+              // Nothing was modified on disk: roll back optimistic UI state.
+              root.currentKeybinding = root.prevKeybinding
+              root.gesturesEnabled = root.prevGesturesEnabled
+              root.gestureFingers = root.prevGestureFingers
+              var p = root.lastApplyParams
+              if (res.conflict_type === "key" && p && p.chord === "CTRL + SPACE" && !p.unbindKey) {
+                root.suggestedKeyConflict = true
+                root.suggestedKeyConflictMessage = res.error || root.tr("apply_tool_failed")
+                root.keyConflictDialogOpen = true
+              } else if (res.conflict_type === "gesture" && p && p.gesturesEnabled && p.gestureFingers === 3 && !p.disableGestures) {
+                root.suggestedGestureConflict = true
+                root.suggestedGestureConflictMessage = res.error || root.tr("apply_tool_failed")
+                root.gestureConflictDialogOpen = true
               } else {
-                // Hyprland was left untouched: don't persist a chord/gesture set
-                // that was never applied - roll back and show the reason in the
-                // matching conflict dialog. Also covers a failed parse (script
-                // crashed): treat that as "not applied" rather than success.
-                if (root.pendingGestureApply) {
-                  root.gesturesEnabled = root.prevGesturesEnabled
-                  root.gestureFingers = root.prevGestureFingers
-                  root.suggestedGestureConflict = true
-                  root.suggestedGestureConflictMessage = res.error || "The keybinding tool did not report success."
-                  root.gestureConflictDialogOpen = true
-                } else {
-                  root.currentKeybinding = root.prevKeybinding
-                  root.suggestedKeyConflict = true
-                  root.suggestedKeyConflictMessage = res.error || "The keybinding tool did not report success."
-                  root.keyConflictDialogOpen = true
-                }
+                root.applyResultPartial = false
+                root.applyResultCanRestore = false
+                root.applyResultTitle = root.tr("modal_apply_error_title")
+                root.applyResultMessage = res.error || root.tr("apply_tool_failed")
+                root.applyResultDialogOpen = true
               }
               root.refreshStatus()
+            }
+          }
+        }
+
+        Process {
+          id: restoreProc
+          objectName: "restoreProc"
+          stdout: StdioCollector {
+            objectName: "restoreProcStdout"
+            onStreamFinished: {
+              root.isApplying = false
+              var res = {}
+              try { res = JSON.parse(String(text || "")) } catch(e) {}
+              if (res.success === true) {
+                root.currentKeybinding = root.prevKeybinding
+                root.gesturesEnabled = root.prevGesturesEnabled
+                root.gestureFingers = root.prevGestureFingers
+                root.applyResultDialogOpen = false
+                root.applyResultCanRestore = false
+                root.lastApplyParams = null
+                root.refreshStatus()
+              } else {
+                root.applyResultTitle = root.tr("modal_apply_error_title")
+                root.applyResultMessage = res.error || root.tr("apply_tool_failed")
+                if (res.files_restored === true) {
+                  root.currentKeybinding = root.prevKeybinding
+                  root.gesturesEnabled = root.prevGesturesEnabled
+                  root.gestureFingers = root.prevGestureFingers
+                  root.applyResultCanRestore = false
+                }
+                root.applyResultDialogOpen = true
+                root.refreshStatus()
+              }
             }
           }
         }
@@ -1294,7 +1431,7 @@ PanelWindow {
                         if (root.suggestedGestureConflict) {
                           root.gestureConflictDialogOpen = true
                         } else {
-                          root.applyGesturesDirectly(true, 3)
+                          root.applyGesturesDirectly(true, 3, false)
                         }
                       }
                     }
@@ -1324,7 +1461,7 @@ PanelWindow {
                       iconText: "\uf1f8"
                       iconSize: Style.font.body
                       tooltipText: root.tr("remove_gestures_tooltip")
-                      onClicked: root.applyGesturesDirectly(false, 3)
+                      onClicked: root.applyGesturesDirectly(false, 3, false)
                     }
                   }
                 }
@@ -2044,6 +2181,47 @@ PanelWindow {
             root.checkCustomGesture(4)
             root.customGesturesDialogOpen = true
           }
+        }
+      }
+
+      // =========================================================================
+      // MODAL 4B: Partial Apply / Reload Failure Recovery Dialog
+      // =========================================================================
+      ConflictDialog {
+        objectName: "applyResultDialog"
+        open: root.applyResultDialogOpen
+        title: root.applyResultTitle || root.tr("modal_apply_partial_title")
+        message: root.applyResultMessage
+        proceedLabel: root.tr("modal_how_proceed")
+        cancelLabel: root.tr("modal_apply_close")
+        onClosed: {
+          root.applyResultDialogOpen = false
+          root.refreshStatus()
+        }
+
+        // Option 1: Retry apply / Hyprland reload
+        Button {
+          objectName: "applyRetryBtn"
+          focusable: true
+          visible: !!root.lastApplyParams
+          enabled: !root.isApplying
+          width: parent.width
+          text: root.tr("modal_apply_retry")
+          selected: true
+          tooltipText: root.tr("tip_apply_retry")
+          onClicked: root.retryLastApply()
+        }
+
+        // Option 2: Restore previous Hyprland configuration files
+        Button {
+          objectName: "applyRestoreBtn"
+          focusable: true
+          visible: root.applyResultCanRestore
+          enabled: !root.isApplying
+          width: parent.width
+          text: root.tr("modal_apply_restore")
+          tooltipText: root.tr("tip_apply_restore")
+          onClicked: root.restorePendingConfig()
         }
       }
 

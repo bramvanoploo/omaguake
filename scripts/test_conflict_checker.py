@@ -6,11 +6,14 @@ working desktop when wrong (a bad regex loses the user's keybindings), so they
 are pinned here against a temp file - no real config is ever touched.
 """
 
-import importlib.util
-import os
 import errno
+import importlib.util
+import json
+import os
 import pathlib
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -76,8 +79,11 @@ class TestApplyConfiguration(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         lua = pathlib.Path(self.tmp.name) / "bindings.lua"
         lua.write_text("-- user's own bindings\nhl.bind(\"SUPER + RETURN\", hl.dsp.exec(\"term\"))\n")
+        restore_file = pathlib.Path(self.tmp.name) / "state" / "pending-restore.json"
         patchers = [
             mock.patch.object(cc, "BINDINGS_LUA", lua),
+            mock.patch.object(cc, "HYPR_DIR", pathlib.Path(self.tmp.name)),
+            mock.patch.object(cc, "RESTORE_STATE_FILE", restore_file),
             mock.patch.object(cc, "get_hyprctl_binds", lambda: []),
             mock.patch.object(cc.subprocess, "run", lambda *a, **k: None),  # hyprctl reload
         ]
@@ -85,6 +91,7 @@ class TestApplyConfiguration(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.lua = lua
+        self.restore_file = restore_file
 
     def content(self):
         return self.lua.read_text(encoding="utf-8")
@@ -108,11 +115,131 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertNotIn("CTRL + EQUAL", text)
 
     def test_unbind_conflicts_emits_hl_unbind(self):
-        res = cc.apply_configuration("CTRL + GRAVE", False, unbind_conflicts=True)
+        res = cc.apply_configuration("CTRL + GRAVE", False, unbind_key=True)
         self.assertTrue(res["success"], res)
         text = self.content()
         self.assertIn('hl.unbind("CTRL + GRAVE")', text)
         self.assertIn('hl.bind("CTRL + GRAVE"', text)
+
+    def test_key_override_never_disables_gestures(self):
+        cfg = pathlib.Path(self.tmp.name) / "input.lua"
+        gesture_src = 'hl.gesture({ fingers = 3, direction = "down" })\n'
+        cfg.write_text(gesture_src)
+        res = cc.apply_configuration(
+            "CTRL + SPACE", True, 3, unbind_key=True, disable_gestures=False
+        )
+        self.assertFalse(res["success"])
+        self.assertEqual(res.get("conflict_type"), "gesture")
+        self.assertEqual(cfg.read_text(), gesture_src)
+        self.assertNotIn("BEGIN bramvanoploo.omaguake", self.content())
+
+    def test_gesture_override_never_unbinds_key(self):
+        self.lua.write_text('hl.bind("CTRL + SPACE", hl.dsp.exec("term"))\n')
+        cfg = pathlib.Path(self.tmp.name) / "input.lua"
+        gesture_src = 'hl.gesture({ fingers = 3, direction = "down" })\n'
+        cfg.write_text(gesture_src)
+        res = cc.apply_configuration(
+            "CTRL + SPACE", True, 3, unbind_key=False, disable_gestures=True
+        )
+        self.assertFalse(res["success"])
+        self.assertEqual(res.get("conflict_type"), "key")
+        self.assertNotIn('hl.unbind("CTRL + SPACE")', self.content())
+        self.assertEqual(cfg.read_text(), gesture_src)
+
+    def test_existing_key_unbind_preserved_when_toggling_gestures(self):
+        self.assertTrue(
+            cc.apply_configuration("CTRL + SPACE", False, unbind_key=True)["success"]
+        )
+        res = cc.apply_configuration(
+            "CTRL + SPACE", True, 3, unbind_key=False, disable_gestures=False
+        )
+        self.assertTrue(res["success"], res)
+        text = self.content()
+        self.assertIn('hl.unbind("CTRL + SPACE")', text)
+        self.assertIn('hl.gesture({ fingers = 3', text)
+
+    def test_invalid_chord_with_unbind_key_rejected(self):
+        before = self.content()
+        res = cc.apply_configuration("CTRL + INVALID_KEY", False, unbind_key=True)
+        self.assertFalse(res["success"])
+        self.assertFalse(res.get("partial", False))
+        self.assertEqual(self.content(), before)
+
+    def test_partial_gesture_failure_reports_partial_and_restores(self):
+        cfg_ok = pathlib.Path(self.tmp.name) / "a_ok.lua"
+        cfg_fail = pathlib.Path(self.tmp.name) / "z_fail.lua"
+        orig_a = 'hl.gesture({ fingers = 3, direction = "down" })\n'
+        orig_b = 'hl.gesture({ fingers = 3, direction = "up" })\n'
+        orig_lua = self.content()
+        cfg_ok.write_text(orig_a)
+        cfg_fail.write_text(orig_b)
+        real_atomic_write = cc.atomic_write
+
+        def fail_second_gesture(path, content, expected=cc._NO_EXPECTED):
+            if pathlib.Path(path) == cfg_fail:
+                raise PermissionError("simulated failure on second gesture file")
+            return real_atomic_write(path, content, expected)
+
+        with mock.patch.object(cc, "atomic_write", fail_second_gesture):
+            res = cc.apply_configuration(
+                "CTRL + SPACE", True, 3, unbind_key=False, disable_gestures=True
+            )
+
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        self.assertTrue(res["can_restore"])
+        self.assertTrue(res["bindings_updated"])
+        self.assertEqual(res["gestures_updated"], [str(cfg_ok)])
+        self.assertEqual(len(res["gestures_failed"]), 1)
+        self.assertEqual(res["gestures_failed"][0]["path"], str(cfg_fail))
+        # Failed gesture file was not left with an orphan .bak
+        self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir()
+                          if p.name.startswith("z_fail.lua.") and p.name.endswith(".bak")])
+        self.assertTrue(self.restore_file.exists())
+
+        # Restore reverts both bindings.lua and a_ok.lua and cleans up backups.
+        r_res = cc.restore_configuration()
+        self.assertTrue(r_res["success"], r_res)
+        self.assertEqual(self.content(), orig_lua)
+        self.assertEqual(cfg_ok.read_text(), orig_a)
+        self.assertEqual(cfg_fail.read_text(), orig_b)
+        self.assertFalse(self.restore_file.exists())
+        self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir() if p.name.endswith(".bak")])
+
+    def test_failed_hyprctl_reload_reports_partial_and_retry_succeeds(self):
+        def failing_reload(*a, **k):
+            raise subprocess.CalledProcessError(1, ["hyprctl", "reload"], stderr="socket error")
+
+        with mock.patch.object(cc.subprocess, "run", failing_reload):
+            res = cc.apply_configuration("CTRL + SPACE", False)
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        self.assertFalse(res["reload_ok"])
+        self.assertTrue(res["can_restore"])
+        self.assertIn("socket error", res["reload_error"])
+
+        # Retry succeeds when reload works and clears the restore manifest.
+        res2 = cc.apply_configuration("CTRL + SPACE", False, retry=True)
+        self.assertTrue(res2["success"], res2)
+        self.assertFalse(self.restore_file.exists())
+
+    def test_restore_refuses_if_file_edited_after_partial_failure(self):
+        orig_lua = self.content()
+        with mock.patch.object(
+            cc.subprocess,
+            "run",
+            side_effect=subprocess.CalledProcessError(1, ["hyprctl", "reload"], stderr="down"),
+        ):
+            res = cc.apply_configuration("CTRL + SPACE", False)
+        self.assertFalse(res["success"])
+        self.assertTrue(res["can_restore"])
+
+        # User edits bindings.lua manually after the partial failure.
+        self.lua.write_text(self.content() + "-- manual user edit\n")
+        r_res = cc.restore_configuration()
+        self.assertFalse(r_res["success"])
+        self.assertIn("-- manual user edit", self.content())
+        self.assertNotEqual(self.content(), orig_lua)
 
     def test_gestures_stay_enabled_when_the_write_fails(self):
         # Ordering (verification finding): our replacement block must be
@@ -122,21 +249,84 @@ class TestApplyConfiguration(unittest.TestCase):
         # must still be active next to (the absence of) ours.
         cfg = pathlib.Path(self.tmp.name) / "conflicts.lua"
         cfg.write_text('hl.gesture({ fingers = 3, direction = "down" })\n')
-        p = mock.patch.object(cc, "HYPR_DIR", pathlib.Path(self.tmp.name))
-        p.start()
-        self.addCleanup(p.stop)
         real_atomic_write = cc.atomic_write
 
-        def fail_our_block(path, content, expected=None):
+        def fail_our_block(path, content, expected=cc._NO_EXPECTED):
             if "-- BEGIN bramvanoploo.omaguake" in content:
                 raise cc.ConcurrentEditError("simulated concurrent edit")
             return real_atomic_write(path, content, expected)
 
         with mock.patch.object(cc, "atomic_write", fail_our_block):
-            res = cc.apply_configuration("", True, 3, unbind_conflicts=True)
+            res = cc.apply_configuration("", True, 3, disable_gestures=True)
         self.assertFalse(res["success"])
+        self.assertFalse(res.get("partial", False))
         self.assertIn('hl.gesture({ fingers = 3', cfg.read_text())
         self.assertNotIn("BEGIN bramvanoploo.omaguake", self.content())
+
+
+class TestCli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.home = pathlib.Path(self.tmp.name)
+        self.hypr_dir = self.home / ".config" / "hypr"
+        self.hypr_dir.mkdir(parents=True)
+        self.fake_bin = self.home / "bin"
+        self.fake_bin.mkdir()
+        self.env = os.environ.copy()
+        self.env["HOME"] = str(self.home)
+        self.env["XDG_STATE_HOME"] = str(self.home / "state")
+        self.env["PATH"] = str(self.fake_bin) + os.pathsep + self.env.get("PATH", "")
+
+    def _install_hyprctl(self, body):
+        hyprctl = self.fake_bin / "hyprctl"
+        hyprctl.write_text("#!/bin/sh\n" + body)
+        hyprctl.chmod(0o755)
+
+    def test_cli_apply_stdout_clean_when_hyprctl_prints_ok(self):
+        self._install_hyprctl('if [ "$1" = "binds" ]; then echo "[]"; else echo ok; fi\n')
+        (self.hypr_dir / "bindings.lua").write_text("")
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "conflict-checker.py"),
+             "apply", "CTRL + SPACE", "0", "3", "0", "0", "0"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        parsed = json.loads(proc.stdout)
+        self.assertTrue(parsed["success"], parsed)
+
+    def test_cli_partial_reload_failure_and_restore(self):
+        self._install_hyprctl('if [ "$1" = "binds" ]; then echo "[]"; else echo "reload err" >&2; exit 1; fi\n')
+        orig = '-- original bindings\n'
+        (self.hypr_dir / "bindings.lua").write_text(orig)
+        proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "conflict-checker.py"),
+             "apply", "CTRL + SPACE", "0", "3", "0", "0", "0"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        parsed = json.loads(proc.stdout)
+        self.assertFalse(parsed["success"])
+        self.assertTrue(parsed["partial"])
+        self.assertFalse(parsed["reload_ok"])
+        self.assertTrue(parsed["can_restore"])
+
+        # Fix hyprctl and restore via CLI
+        self._install_hyprctl('echo ok\n')
+        r_proc = subprocess.run(
+            [sys.executable, os.path.join(HERE, "conflict-checker.py"), "restore"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        r_parsed = json.loads(r_proc.stdout)
+        self.assertTrue(r_parsed["success"], r_parsed)
+        self.assertEqual((self.hypr_dir / "bindings.lua").read_text(), orig)
 
 
 class TestEnsureBlurRule(unittest.TestCase):
@@ -496,6 +686,23 @@ class TestConcurrentEditGuard(unittest.TestCase):
             os.getxattr(self.lua, "system.posix_acl_access"), tight_stored)
         self.assertEqual(self.lua.read_text(), "original\n")
         self.assertFalse([p for p in self.d.iterdir() if ".tmp." in p.name])
+
+    def test_fresh_file_race_during_staging_is_caught(self):
+        # read_stable observed the file missing (expected=None); if another
+        # process creates it before os.replace, atomic_write must refuse.
+        _, expected = cc.read_stable(self.lua)
+        self.assertIsNone(expected)
+        real_mkstemp = cc.tempfile.mkstemp
+
+        def mkstemp_then_create(*a, **k):
+            r = real_mkstemp(*a, **k)
+            self.lua.write_text("created concurrently\n")
+            return r
+
+        with mock.patch.object(cc.tempfile, "mkstemp", mkstemp_then_create):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(self.lua, "our content\n", expected)
+        self.assertEqual(self.lua.read_text(), "created concurrently\n")
 
     def test_ensure_blur_rule_skips_when_file_changes_underneath(self):
         # End-to-end startup path: force a change to land between the read and

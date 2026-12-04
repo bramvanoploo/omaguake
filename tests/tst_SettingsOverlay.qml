@@ -256,5 +256,111 @@ Item {
             verify(so.settingsCardHeight <= so.height, "capped card must stay on screen or at the floor")
             so.destroy()
         }
+
+        function test_separateConfirmationArgsForKeyAndGestures() {
+            let so = createSettingsOverlay()
+            let cm = createTemporaryObject(configManagerComponent, root)
+            verify(!!cm, "ConfigManager exists")
+            so.configManager = cm
+
+            so.applyKeybindingDirectly("CTRL + SPACE", true)
+            let applyProc = findChild(so, "applyProc")
+            verify(!!applyProc, "applyProc exists")
+            // argv: [script, "apply", chord, gestures, fingers, unbindKey, disableGestures, retry]
+            compare(applyProc.command[5], "1")
+            compare(applyProc.command[6], "0")
+
+            // Complete the in-flight key apply so isApplying resets.
+            let out = findChild(so, "applyProcStdout")
+            verify(!!out, "applyProcStdout exists")
+            out.simulate(JSON.stringify({ success: true }))
+
+            so.applyGesturesDirectly(true, 3, true)
+            compare(applyProc.command[5], "0")
+            compare(applyProc.command[6], "1")
+            out.simulate(JSON.stringify({ success: true }))
+            so.destroy()
+        }
+
+        function test_partialFailureDoesNotPersistAndAllowsRetryAndRestore() {
+            let so = createSettingsOverlay()
+            let cm = createTemporaryObject(configManagerComponent, root)
+            verify(!!cm, "ConfigManager exists")
+            cm.loadSettings('{"keybinding": "F12", "gesturesEnabled": false, "gestureFingers": 3}')
+            so.configManager = cm
+            so.loadCurrentSettings()
+
+            let applyProc = findChild(so, "applyProc")
+            let applyOut = findChild(so, "applyProcStdout")
+            let restoreProc = findChild(so, "restoreProc")
+            let restoreOut = findChild(so, "restoreProcStdout")
+            verify(!!applyProc && !!applyOut && !!restoreProc && !!restoreOut)
+
+            so.applyGesturesDirectly(true, 3, true)
+            compare(so.gesturesEnabled, true)
+
+            applyOut.simulate(JSON.stringify({
+                success: false,
+                partial: true,
+                bindings_updated: true,
+                gestures_updated: ["/home/u/.config/hypr/input.lua"],
+                gestures_failed: [{ path: "/home/u/.config/hypr/other.lua", error: "Permission denied" }],
+                reload_ok: false,
+                reload_error: "hyprctl failed",
+                can_restore: true,
+                error: "other.lua: Permission denied"
+            }))
+
+            // Never persist partial failure as success in ConfigManager.
+            compare(cm.gesturesEnabled, false)
+            compare(so.applyResultDialogOpen, true)
+            compare(so.applyResultCanRestore, true)
+            compare(so.keyConflictDialogOpen, false)
+            compare(so.gestureConflictDialogOpen, false)
+            verify(so.applyResultMessage.indexOf("bindings.lua") >= 0)
+            verify(so.applyResultMessage.indexOf("input.lua") >= 0)
+            verify(so.applyResultMessage.indexOf("other.lua") >= 0)
+
+            // Retry passes retry=1 and persists only once success=true arrives.
+            so.retryLastApply()
+            compare(applyProc.command[7], "1")
+            applyOut.simulate(JSON.stringify({
+                success: false,
+                partial: true,
+                bindings_updated: true,
+                gestures_updated: ["/home/u/.config/hypr/input.lua"],
+                gestures_failed: [],
+                reload_ok: false,
+                reload_error: "still down",
+                can_restore: true,
+                error: "Hyprland reload failed: still down"
+            }))
+            compare(cm.gesturesEnabled, false)
+            compare(so.applyResultDialogOpen, true)
+
+            // Restore rolls UI back to pre-apply ConfigManager values.
+            so.restorePendingConfig()
+            compare(restoreProc.command[1], "restore")
+            restoreOut.simulate(JSON.stringify({ success: true }))
+            compare(so.gesturesEnabled, false)
+            compare(so.currentKeybinding, "F12")
+            compare(so.applyResultDialogOpen, false)
+            compare(cm.gesturesEnabled, false)
+
+            // Non-partial error on a custom chord opens applyResultDialog, not CTRL+SPACE dialog.
+            so.applyKeybindingDirectly("F11", false)
+            applyOut.simulate(JSON.stringify({
+                success: false,
+                partial: false,
+                conflict_type: "key",
+                error: "Conflicts with existing binding: F11"
+            }))
+            compare(so.keyConflictDialogOpen, false)
+            compare(so.applyResultDialogOpen, true)
+            compare(so.applyResultCanRestore, false)
+            compare(so.currentKeybinding, "F12")
+
+            so.destroy()
+        }
     }
 }
