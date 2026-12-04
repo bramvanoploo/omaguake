@@ -111,9 +111,6 @@ BarWidget {
   }
 
   SettingsOverlay {
-    anchorItem: root
-    bar: root.bar
-    owner: root
     configManager: config
     open: root.settingsOpen
     onCloseRequested: root.settingsOpen = false

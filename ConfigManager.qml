@@ -9,7 +9,7 @@ QtObject {
 
   property string pluginDir: ""
   readonly property string homeDir: Quickshell.env("HOME") || ""
-  property string version: "1.1.1"
+  property string version: "2.0.0"
   // Settings must live outside the plugin directory: Omarchy 4.5's shell
   // watches everything under ~/.config/omarchy/plugins/ and reloads the
   // plugin on any save there. Writing settings.json in-place on every panel
@@ -39,6 +39,7 @@ QtObject {
   property bool gesturesEnabled: false
   property int gestureFingers: 3
   property bool autoHideOnFocusLoss: true
+  property bool followTheme: true
 
   property int _lastAppliedScrollSpeed: 0
   property bool _settingsLoadedOnce: false
@@ -136,6 +137,7 @@ QtObject {
         gestureFingers = (gf === 4) ? 4 : 3
       }
       if (data.autoHideOnFocusLoss !== undefined) autoHideOnFocusLoss = data.autoHideOnFocusLoss !== false
+      if (data.followTheme !== undefined) followTheme = data.followTheme !== false
       settingsLoaded()
     } catch (e) {
       applyDefaults()
@@ -157,6 +159,7 @@ QtObject {
     gesturesEnabled = false
     gestureFingers = 3
     autoHideOnFocusLoss = true
+    followTheme = true
     settingsLoaded()
   }
 
@@ -178,6 +181,7 @@ QtObject {
     if (obj.gesturesEnabled !== undefined) gesturesEnabled = obj.gesturesEnabled === true
     if (obj.gestureFingers !== undefined) gestureFingers = (parseInt(obj.gestureFingers, 10) === 4) ? 4 : 3
     if (obj.autoHideOnFocusLoss !== undefined) autoHideOnFocusLoss = obj.autoHideOnFocusLoss !== false
+    if (obj.followTheme !== undefined) followTheme = obj.followTheme !== false
 
     var payload = {
       heightPercent: heightPercent,
@@ -190,7 +194,8 @@ QtObject {
       keybinding: keybinding,
       gesturesEnabled: gesturesEnabled,
       gestureFingers: gestureFingers,
-      autoHideOnFocusLoss: autoHideOnFocusLoss
+      autoHideOnFocusLoss: autoHideOnFocusLoss,
+      followTheme: followTheme
     }
 
     settingsFile.setText(JSON.stringify(payload, null, 2) + "\n")

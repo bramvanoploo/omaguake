@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "bramvanoploo.omaguake",
   "name": "OmaGuake",
-  "version": "1.2.1",
+  "version": "2.0.0",
   "author": "Bram van Oploo",
   "license": "MIT",
   "description": "Guake/Yakuake-style drop-down terminal with tabs, gesture controls, and conflict-checked configuration for Omarchy",
@@ -32,7 +32,8 @@
       "keybinding": "",
       "gesturesEnabled": false,
       "gestureFingers": 3,
-      "autoHideOnFocusLoss": true
+      "autoHideOnFocusLoss": true,
+      "followTheme": true
     },
     "schema": [
       {
@@ -100,6 +101,12 @@
         "type": "boolean",
         "label": "Auto-hide on focus loss",
         "description": "Automatically slide up and hide when focus is lost."
+      },
+      {
+        "key": "followTheme",
+        "type": "boolean",
+        "label": "Follow system theme",
+        "description": "Recolor the terminal to match the active Omarchy theme; when false, the base color scheme is restored."
       }
     ]
   }

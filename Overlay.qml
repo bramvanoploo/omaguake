@@ -60,19 +60,10 @@ Item {
   property bool opened: false
   property real slideProgress: 0.0
   property bool blurActive: false
-  property bool openSettingsAfterHide: false
-
-  Timer {
-    id: openSettingsDelayTimer
-    interval: 50
-    repeat: false
-    onTriggered: {
-      Quickshell.execDetached(["omarchy-shell", "omaguake.bar", "openSettings"])
-    }
-  }
 
   ConfigManager {
     id: config
+    objectName: "ovConfig" // findChild target for the followTheme binding test
     pluginDir: root.pluginDir
   }
 
@@ -250,8 +241,6 @@ Item {
     if (root.tabs.length === 0) {
       root.createTab()
     }
-    root.openSettingsAfterHide = false
-    openSettingsDelayTimer.stop()
     root.opened = true
     root.blurActive = false
     hideAnim.stop()
@@ -318,6 +307,7 @@ Item {
       clipboardBinds: root.currentClipboardBinds,
       toggleKeybinding: config.keybinding || "",
       cardOpacity: container.cardOpacity,
+      followTheme: config.followTheme,
       visible: false,
       activeTab: false
     })
@@ -327,6 +317,10 @@ Item {
       return
     }
     term.anchors.fill = terminalArea
+    // createObject propertyArguments copy values, they never bind: without
+    // this the toggle would never reach already-open tabs (their margin
+    // strips and color scheme would keep the value from creation time).
+    term.followTheme = Qt.binding(function() { return config.followTheme })
 
     term.titleUpdated.connect(function(newTitle) {
       root.updateTabTitleById(newId, newTitle)
@@ -389,6 +383,10 @@ Item {
       }
       root.refreshActiveTerminal()
       tabsFlick.contentX = Math.max(0, tabsRow.width - tabsFlick.width)
+      // Re-push the theme palette after the wrapper's tmux session exists:
+      // qmltermwidget re-applies its base color scheme at session start,
+      // overwriting the OSC bytes tmux-session.sh emits before attaching.
+      root.reloadTheme()
     })
   }
 
@@ -521,10 +519,6 @@ Item {
       root.opened = false
       root.blurActive = false
       root.updateTerminalVisibility()
-      if (root.openSettingsAfterHide) {
-        root.openSettingsAfterHide = false
-        openSettingsDelayTimer.restart()
-      }
     }
   }
 
@@ -888,7 +882,11 @@ Item {
         return
       }
       root.themeReloadQueued = false
-      themeSyncProc.command = [root.pluginDir + "/scripts/sync-theme.py"]
+      // Args must be separate array elements built in JS: list-literal
+      // concatenation and string assignment both mangle Process.command.
+      var cmd = [root.pluginDir + "/scripts/sync-theme.py"]
+      if (!config.followTheme) cmd.push("--reset")
+      themeSyncProc.command = cmd
       themeSyncProc.running = true
     }
   }
@@ -954,6 +952,16 @@ Item {
     }
   }
 
+  // Follow-theme toggle: the terminal widgets re-apply or restore their own
+  // colors through their followTheme binding (TerminalView.onFollowThemeChanged),
+  // so the only thing left to do here is re-push or reset the OSC palette.
+  Connections {
+    target: config
+    function onFollowThemeChanged() {
+      root.reloadTheme()
+    }
+  }
+
   Connections {
     target: Commons.Color
     function onBackgroundChanged() { root.reloadTheme() }
@@ -986,6 +994,9 @@ Item {
   onOpenedChanged: {
     if (opened) {
       root.notifyTabsRetheme()
+      // Shell-start pushes race the restored tabs' wrapper attaches; push
+      // again on open so the palette always lands on live clients.
+      root.reloadTheme()
       focusPrimed = false
       focusPrimeTimer.restart()
     } else {
@@ -1114,7 +1125,8 @@ Item {
       enabled: root.opened
     }
 
-    // Automatically hide on focus loss
+    // Automatically hide on focus loss. Opening the settings overlay takes
+    // the keyboard, so with auto-hide on the terminal panel hides behind it.
     HyprlandFocusGrab {
       active: root.opened && root.focusPrimed && config.autoHideOnFocusLoss && !hideAnim.running
       windows: [panelWindow]
@@ -1341,12 +1353,9 @@ Item {
             tooltipText: { var _ = config.language; return I18n.t("open_settings") }
             fontSize: Style.font.caption
             onClicked: {
-              if (root.opened || showAnim.running || hideAnim.running) {
-                root.openSettingsAfterHide = true
-                root.hide()
-              } else {
-                Quickshell.execDetached(["omarchy-shell", "omaguake.bar", "openSettings"])
-              }
+              // With auto-hide on, the terminal panel hides behind the
+              // settings overlay when it grabs the keyboard; acceptable.
+              Quickshell.execDetached(["omarchy-shell", "omaguake.bar", "openSettings"])
             }
           }
 

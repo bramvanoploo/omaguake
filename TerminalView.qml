@@ -10,6 +10,9 @@ Item {
 
   property string tabId: ""
   property bool activeTab: false
+  // When false the terminal keeps its base qmltermwidget scheme instead of
+  // the Omarchy theme palette (set at creation and on config change).
+  property bool followTheme: true
 
   property string lastCommand: ""
 
@@ -39,6 +42,14 @@ Item {
   property real cardOpacity: 1.0
 
   onCardOpacityChanged: {
+    root.reloadColorScheme()
+  }
+
+  // The widget colors are set imperatively, so flipping follow-theme must
+  // re-apply (or restore) them right away - otherwise the terminal keeps
+  // the previous palette until the next theme change or new session,
+  // mismatching the declaratively-bound margin strips.
+  onFollowThemeChanged: {
     root.reloadColorScheme()
   }
 
@@ -360,7 +371,10 @@ Item {
     anchors.top: parent.top
     anchors.bottom: parent.bottom
     width: 20
-    color: Commons.Color.background
+    // Must match the terminal's own background: with follow-theme off the
+    // terminal reverts to the base scheme and a theme-colored strip would
+    // read as a darker side bar.
+    color: root.followTheme ? Commons.Color.background : root.baseSchemeBackground
 
     MouseArea {
       anchors.fill: parent
@@ -373,11 +387,12 @@ Item {
 
   Rectangle {
     id: rightMarginStrip
+    objectName: "rightMarginStrip"
     anchors.right: parent.right
     anchors.top: parent.top
     anchors.bottom: parent.bottom
     width: 20
-    color: Commons.Color.background
+    color: root.followTheme ? Commons.Color.background : root.baseSchemeBackground
 
     MouseArea {
       anchors.fill: parent
@@ -479,11 +494,19 @@ Item {
     }
   }
 
+  // Base scheme's own colors (DarkPastels), used to restore the terminal when
+  // follow-theme is switched off. Must match the terminal's colorScheme name
+  // and the scheme file at scripts/sync-theme.py BASE_SCHEME_PATH;
+  // scripts/test_sync_theme.py pins these against that file.
+  readonly property color baseSchemeForeground: "#dcdccc"
+  readonly property color baseSchemeBackground: "#2c2c2c"
+
   // Re-applies the live theme palette to the terminal. The palette itself
   // arrives via OSC 4/10/11 bytes written to the pty by sync-theme.py; this
   // covers the qmltermwidget-level colors (background/foreground/cursor).
   function reloadColorScheme() {
-    if (terminal) {
+    if (!terminal) return
+    if (root.followTheme) {
       if (typeof terminal.setBackgroundColor === "function" && Commons.Color.background) {
         terminal.setBackgroundColor(Commons.Color.background)
       }
@@ -498,19 +521,36 @@ Item {
       }
 
       root.refreshTerminal()
+    } else {
+      // Follow-theme off: the widget-level colors set through the API above
+      // are not undone by sync-theme.py's OSC 10/11 (the API layer wins over
+      // the emulation default, verified live), so push the base scheme's own
+      // colors back through that same API. The scheme defines no cursor
+      // color, so qtermwidget falls back to its foreground. These constants
+      // must match the terminal's colorScheme; scripts/test_sync_theme.py
+      // pins them against the scheme file.
+      if (typeof terminal.setBackgroundColor === "function") {
+        terminal.setBackgroundColor(root.baseSchemeBackground)
+      }
+      if (typeof terminal.setForegroundColor === "function") {
+        terminal.setForegroundColor(root.baseSchemeForeground)
+      }
+      if (typeof terminal.setKeyboardCursorColor === "function") {
+        terminal.setKeyboardCursorColor(false, root.baseSchemeForeground)
+      }
     }
   }
 
   Connections {
     target: Commons.Color
     function onBackgroundChanged() {
-      if (terminal && typeof terminal.setBackgroundColor === "function" && Commons.Color.background) {
+      if (root.followTheme && terminal && typeof terminal.setBackgroundColor === "function" && Commons.Color.background) {
         terminal.setBackgroundColor(Commons.Color.background)
       }
       recolorTimer.restart()
     }
     function onForegroundChanged() {
-      if (terminal && typeof terminal.setForegroundColor === "function" && Commons.Color.foreground) {
+      if (root.followTheme && terminal && typeof terminal.setForegroundColor === "function" && Commons.Color.foreground) {
         terminal.setForegroundColor(Commons.Color.foreground)
       }
       recolorTimer.restart()

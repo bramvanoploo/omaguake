@@ -80,9 +80,67 @@ def build_osc_bytes():
     return "".join(parts).encode("utf-8")
 
 
-def emit_live_osc_to_ttys():
+# Base qmltermwidget scheme the terminal starts with (must match the
+# colorScheme chosen in TerminalView.qml); tests point this at a temp file.
+BASE_SCHEME_PATH = "/usr/lib/qt6/qml/QMLTermWidget/color-schemes/DarkPastels.colorscheme"
+
+
+def build_reset_bytes():
+    """OSC bytes restoring the terminal's base qmltermwidget scheme.
+
+    Used when the user turns off "Follow System Theme": pushing the base
+    scheme's own colors through the same OSC channel reverts the palette
+    deterministically (OSC 110/111/112 reset semantics are unreliable in
+    qtermwidget).
+    """
+    if not os.path.isfile(BASE_SCHEME_PATH):
+        return b""
+    try:
+        text = pathlib.Path(BASE_SCHEME_PATH).read_text(encoding="utf-8")
+    except OSError:
+        return b""
+    out = bytearray()
+    defaults = {}
+    osc_target = None  # "4;N" for a palette slot, "10"/"11" for default fg/bg
+    for line in text.splitlines():
+        m = re.match(r"^\[(Color\d+(?:Intense)?|Foreground(?:Intense)?|Background(?:Intense)?)\]", line)
+        if m:
+            name = m.group(1)
+            if name.startswith("Color"):
+                n = int(name[5])
+                # ColorN is palette slot N, ColorNIntense is slot N+8.
+                osc_target = f"4;{8 + n if name.endswith('Intense') else n}"
+            elif name == "Foreground":
+                # Default text/background are OSC 10/11, not palette slots.
+                osc_target = "10"
+            elif name == "Background":
+                osc_target = "11"
+            else:
+                # ForegroundIntense/BackgroundIntense are never drawn.
+                osc_target = None
+            continue
+        m = re.match(r"^Color=(\d+),(\d+),(\d+)", line)
+        if m and osc_target is not None:
+            r, g, b = (int(x) for x in m.groups())
+            hexcol = f"#{r:02x}{g:02x}{b:02x}"
+            out += f"\x1b]{osc_target};{hexcol}\x07".encode()
+            if osc_target == "10":
+                defaults["fg"] = hexcol
+            elif osc_target == "11":
+                defaults["bg"] = hexcol
+            osc_target = None
+    # The theme push also sets the selection via OSC 17/19. The base
+    # scheme defines no [Selection] entry, and qtermwidget then draws it
+    # inverted: selection bg = scheme fg, selection fg = scheme bg.
+    if "fg" in defaults and "bg" in defaults:
+        out += f"\x1b]17;{defaults['fg']}\x07\x1b]19;{defaults['bg']}\x07".encode()
+    return bytes(out)
+
+
+def emit_live_osc_to_ttys(osc_bytes=None):
     """Emit OSC sequences directly to all active OmaGuake tmux client and pane TTYs."""
-    osc_bytes = build_osc_bytes()
+    if osc_bytes is None:
+        osc_bytes = build_osc_bytes()
     if not osc_bytes:
         return
 
@@ -118,7 +176,10 @@ def emit_live_osc_to_ttys():
 
 
 def main():
-    emit_live_osc_to_ttys()
+    if "--reset" in sys.argv[1:]:
+        emit_live_osc_to_ttys(build_reset_bytes())
+    else:
+        emit_live_osc_to_ttys()
     print(f"Omaguake_{get_current_theme_slug()}")
 
 

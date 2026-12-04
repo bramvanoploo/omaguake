@@ -96,6 +96,7 @@ Settings persist in `~/.local/state/omarchy/bramvanoploo.omaguake/settings.json`
 - **Keybinding**: Apply the suggested shortcut (`CTRL + SPACE`) or record any custom key chord with automatic conflict resolution.
 - **Trackpad Gestures**: Configure 3-finger or 4-finger vertical swipe gestures with conflict checking.
 - **Auto-hide**: Toggle auto-hide on focus loss.
+- **Follow System Theme**: When on (default), the terminal is recolored to match the active Omarchy theme (background, text, ANSI palette); theme changes are pushed to live terminals by `scripts/sync-theme.py`. When off, the base qmltermwidget scheme is restored instead (`sync-theme.py --reset`).
 
 ## Architecture & Third-Party Dependencies
 
