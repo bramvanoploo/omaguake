@@ -18,6 +18,7 @@ all logic byte-identical:
   import "i18n.js"       -> import "../i18n.js" (file lives in tests/)
   (adds) import "../"    -> repo-root types (ConfigManager, SettingsOverlay, ...)
   DependencyDialog {     -> DependencyDialogTestable { (window-rooted child)
+  SettingsOverlay {      -> SettingsOverlayTestable { (window-rooted child)
   BarWidget { (root)     -> QSU.BarWidget { in BarWidgetTestable, to keep the
                          qs.Ui base even though import "../" adds the real
                          BarWidget type (which needs the Testable swap)
@@ -49,6 +50,12 @@ def transform(path, out_path, bar_root=False):
     # Window-rooted DependencyDialog cannot compile against the shim; the
     # generated Testable variant can, and shares the same file directory.
     src = re.sub(r"\bDependencyDialog \{", "DependencyDialogTestable {", src)
+    src = re.sub(r"\bSettingsOverlay \{", "SettingsOverlayTestable {", src)
+    # Lazy createComponent URLs resolve against the *generated* file's dir,
+    # so repo-root components must go one level up here too (this lets the
+    # Overlay testable run createTab for real in tests).
+    src = src.replace('Qt.createComponent("TerminalView.qml")',
+                      'Qt.createComponent("../TerminalView.qml")')
     if bar_root:
         # Alias the qs.Ui base so it does not collide with the repo-root
         # BarWidget type added by import ".." above.
@@ -89,4 +96,5 @@ def transform(path, out_path, bar_root=False):
 
 transform("Overlay.qml", "tests/OverlayTestable.qml")
 transform("DependencyDialog.qml", "tests/DependencyDialogTestable.qml")
+transform("SettingsOverlay.qml", "tests/SettingsOverlayTestable.qml")
 transform("BarWidget.qml", "tests/BarWidgetTestable.qml", bar_root=True)

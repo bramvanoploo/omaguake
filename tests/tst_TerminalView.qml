@@ -1,6 +1,7 @@
 import QtQuick
 import QtTest
 import Quickshell
+import qs.Commons as Commons
 
 import ".."
 
@@ -299,6 +300,41 @@ Item {
             verify(Quickshell.execLog.some(function (e) {
                 return e.indexOf("if-shell") !== -1
             }))
+        }
+
+        function test_marginStripColorsTrackFollowTheme() {
+            let tv = createTemporaryObject(terminalViewComponent, root)
+            verify(!!tv, "Component exists")
+            // follow-theme on: strips match the theme surface (unchanged behavior).
+            let left = findChild(tv, "leftMarginStrip")
+            let right = findChild(tv, "rightMarginStrip")
+            verify(!!left && !!right, "Object exists")
+            compare(left.color, Commons.Color.background)
+            compare(right.color, Commons.Color.background)
+            // off: strips must match the terminal's base-scheme background,
+            // otherwise they read as darker side bars (the reported bug).
+            tv.followTheme = false
+            compare(left.color, tv.baseSchemeBackground)
+            compare(right.color, tv.baseSchemeBackground)
+            // Anti-tautology: pin the constants to the fixture's literals
+            // (scripts/test_sync_theme.py pins the fixture to the scheme file).
+            compare(tv.baseSchemeBackground, "#2c2c2c")
+            compare(tv.baseSchemeForeground, "#dcdccc")
+        }
+
+        function test_followThemeOffRestoresBaseScheme() {
+            let tv = createTemporaryObject(terminalViewComponent, root)
+            verify(!!tv, "Component exists")
+            let widget = Quickshell.shimTermWidgets[0]
+            verify(!!widget, "Object exists")
+            // On: terminal carries the live theme colors.
+            compare(String(widget.lastBackground), String(Commons.Color.background))
+            // Off: the handler must re-push the base scheme, not just flip
+            // the flag - OSC resets cannot undo these API-set colors.
+            tv.followTheme = false
+            compare(String(widget.lastBackground), String(tv.baseSchemeBackground))
+            compare(String(widget.lastForeground), String(tv.baseSchemeForeground))
+            compare(String(widget.lastCursorColor), String(tv.baseSchemeForeground))
         }
 
         function test_activeTabRefreshesTerminal() {

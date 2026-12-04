@@ -42,6 +42,38 @@ Item {
             compare(cm.autoHideOnFocusLoss, true)
         }
 
+        function test_defaultFollowThemeAndVersionSeed() {
+            let cm = createTemporaryObject(configManagerComponent, root)
+            verify(!!cm, "Component exists")
+            compare(cm.followTheme, true)
+            // Seed default vs. shipped manifest version is pinned by
+            // scripts/test_version_sync.py (no file I/O inside qmltestrunner).
+            verify(cm.version.length > 0)
+            cm.followTheme = false
+            cm.applyDefaults()
+            compare(cm.followTheme, true)
+        }
+
+        function test_loadSettingsFollowTheme() {
+            let cm = createTemporaryObject(configManagerComponent, root)
+            verify(!!cm, "Component exists")
+            cm.loadSettings('{"followTheme": false}')
+            compare(cm.followTheme, false)
+            cm.loadSettings('{"followTheme": "junk"}')
+            compare(cm.followTheme, true)
+            cm.loadSettings('{}')
+            compare(cm.followTheme, true)
+        }
+
+        function test_saveSettingsFollowThemeRoundTrip() {
+            let cm = createTemporaryObject(configManagerComponent, root)
+            verify(!!cm, "Component exists")
+            cm.saveSettings({ followTheme: false })
+            compare(cm.followTheme, false)
+            let written = JSON.parse(cm._settingsFile.content)
+            compare(written.followTheme, false)
+        }
+
         function test_clampStep() {
             let cm = createTemporaryObject(configManagerComponent, root)
             verify(!!cm, "Component exists")

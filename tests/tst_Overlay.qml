@@ -136,5 +136,24 @@ Item {
             ov.selectTabByNumber(9)
             compare(ov.currentTabIndex, 1)
         }
+
+        function test_followThemeReachesOpenTabs() {
+            // Code-review regression: createObject propertyArguments copy
+            // values, they never bind. Each tab must re-bind followTheme to
+            // the config manager right after creation, or toggling "Follow
+            // System Theme" would never reach already-open tabs (their color
+            // scheme and margin strips would keep the creation-time value).
+            let ov = createTemporaryObject(overlayComponent, root)
+            ov.createTab()
+            let term = ov.tabs.length > 0 ? ov.tabs[0].termItem : null
+            verify(!!term, "createTab must build a terminal under the shims")
+            let cfg = findChild(ov, "ovConfig")
+            verify(!!cfg, "Overlay exposes its ConfigManager as ovConfig")
+            compare(term.followTheme, cfg.followTheme)
+            cfg.followTheme = false
+            tryCompare(term, "followTheme", false)
+            cfg.followTheme = true
+            tryCompare(term, "followTheme", true)
+        }
     }
 }
