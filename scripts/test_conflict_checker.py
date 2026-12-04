@@ -588,6 +588,39 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertEqual(self.restore_file.read_text(), journal_before)
         self.assertEqual(cfg_ok.read_text(), user_a)
 
+    def test_post_replace_editor_save_is_not_recorded_as_plugin_revision(self):
+        # Finding: atomic_write must return the staged file's identity captured
+        # BEFORE os.replace, never sampling the live pathname afterwards. If a
+        # separate editor saves over bindings.lua right after os.replace and
+        # reload fails, Restore must detect the foreign edit and refuse to
+        # overwrite it.
+        editor_edit = '-- saved by external editor right after os.replace\n'
+        real_replace = cc.os.replace
+
+        def replace_then_external_save(src, dst):
+            real_replace(src, dst)
+            if pathlib.Path(dst) == self.lua.resolve():
+                pathlib.Path(dst).write_text(editor_edit)
+
+        with mock.patch.object(cc.os, "replace", replace_then_external_save), \
+             mock.patch.object(
+                 cc.subprocess,
+                 "run",
+                 side_effect=subprocess.CalledProcessError(1, ["hyprctl", "reload"], stderr="down"),
+             ):
+            res = cc.apply_configuration("CTRL + SPACE", False)
+
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        self.assertEqual(self.lua.read_text(), editor_edit)
+
+        # Restore must recognize that the live path no longer holds the
+        # plugin's staged revision and refuse to overwrite editor_edit.
+        r_res = cc.restore_configuration()
+        self.assertFalse(r_res["success"])
+        self.assertTrue(r_res["journal_mismatch"])
+        self.assertEqual(self.lua.read_text(), editor_edit)
+
     def test_restore_refuses_if_file_edited_after_partial_failure(self):
         orig_lua = self.content()
         with mock.patch.object(

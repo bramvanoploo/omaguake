@@ -572,6 +572,10 @@ def atomic_write(path, content, expected=_NO_EXPECTED):
             if current != expected:
                 raise ConcurrentEditError(
                     f"refusing to replace {target}: it changed after it was read")
+        # Capture the identity of the staged file BEFORE publishing it: never
+        # sample the live pathname after os.replace, or a concurrent save by
+        # another editor in that window would be recorded as our own revision.
+        staged_identity = _identity(os.stat(tmp_name), tmp_name)
         os.replace(tmp_name, target)
     except BaseException:
         try:
@@ -579,7 +583,7 @@ def atomic_write(path, content, expected=_NO_EXPECTED):
         except OSError:
             pass
         raise
-    return _identity(os.stat(target), target)
+    return staged_identity
 
 def backup_file(path):
     """Exclusive, symlink-safe copy of `path` beside it so a one-way edit
@@ -721,7 +725,7 @@ def disable_gesture_conflicts_in_configs(
                 on_backup(resolved, str(bak))
             id_after = atomic_write(p, new_content, expected)
             if on_written is not None:
-                on_written(resolved, id_after)
+                on_written(resolved, id_after, new_content)
             updated.append({
                 "path": str(p),
                 "resolved": resolved,
@@ -1005,6 +1009,9 @@ def apply_configuration(
     def _entry_matches_disk(entry, cur_content, cur_ident):
         exp_after = _identity_from_json(entry.get("expected_after"))
         if exp_after is not None:
+            exp_hash = entry.get("expected_sha256")
+            if exp_hash and cur_content is not None and _sha256_text(cur_content) != exp_hash:
+                return False
             return cur_ident == exp_after
         exp_in = _identity_from_json(entry.get("expected_in"))
         if "expected_in" not in entry:
@@ -1073,6 +1080,7 @@ def apply_configuration(
             prev_entry["expected_in"] = _identity_to_json(exp_before)
             prev_entry["next_sha256"] = next_hash
             prev_entry["expected_after"] = None
+            prev_entry["expected_sha256"] = None
             return
         files[resolved] = {
             "path": str(path_obj),
@@ -1083,6 +1091,7 @@ def apply_configuration(
             "expected_in": _identity_to_json(exp_before),
             "next_sha256": next_hash,
             "expected_after": None,
+            "expected_sha256": None,
             "cleanup_backups": [],
         }
 
@@ -1161,6 +1170,7 @@ def apply_configuration(
                 "error": f"Could not update {BINDINGS_LUA}: {e}",
             }
         files[bindings_resolved]["expected_after"] = _identity_to_json(bindings_id_after)
+        files[bindings_resolved]["expected_sha256"] = _sha256_text(new_content)
         files[bindings_resolved]["next_sha256"] = None
         try:
             _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
@@ -1190,6 +1200,7 @@ def apply_configuration(
                 entry["expected_in"] = _identity_to_json(expected_in)
                 entry["next_sha256"] = _sha256_text(next_text)
                 entry["expected_after"] = None
+                entry["expected_sha256"] = None
                 _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
 
         def _on_backup(resolved, bak_path):
@@ -1198,10 +1209,11 @@ def apply_configuration(
                 entry["cleanup_backups"].append(bak_path)
                 _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
 
-        def _on_written(resolved, id_after):
+        def _on_written(resolved, id_after, written_text):
             entry = files.get(resolved)
             if entry is not None:
                 entry["expected_after"] = _identity_to_json(id_after)
+                entry["expected_sha256"] = _sha256_text(written_text)
                 entry["next_sha256"] = None
                 if entry["path"] not in gest_paths:
                     gest_paths.append(entry["path"])
@@ -1220,6 +1232,7 @@ def apply_configuration(
                 entry["cleanup_backups"].remove(bak_str)
             if resolved == bindings_resolved and bindings_updated:
                 entry["expected_after"] = _identity_to_json(bindings_id_after)
+                entry["expected_sha256"] = _sha256_text(new_content)
                 entry["next_sha256"] = None
             elif resolved not in prior_resolved:
                 files.pop(resolved, None)
@@ -1339,6 +1352,7 @@ def restore_configuration():
         try:
             cur_content, current_expected = read_stable(p)
             exp_after = _identity_from_json(entry.get("expected_after"))
+            exp_sha256 = entry.get("expected_sha256")
             exp_before = _identity_from_json(entry.get("expected_before"))
             exp_in = _identity_from_json(entry.get("expected_in"))
             if "expected_in" not in entry:
@@ -1346,8 +1360,15 @@ def restore_configuration():
             next_hash = entry.get("next_sha256")
             legacy_hashes = entry.get("planned_sha256s") or []
 
+            expected_resolved = entry.get("resolved")
+            if expected_resolved and str(p.resolve()) != expected_resolved:
+                raise ConcurrentEditError(
+                    f"refusing to restore {p}: target path changed after OmaGuake modified it")
+
             if exp_after is not None:
-                if current_expected != exp_after:
+                if current_expected != exp_after or (
+                    exp_sha256 and _sha256_text(cur_content) != exp_sha256
+                ):
                     raise ConcurrentEditError(
                         f"refusing to restore {p}: it changed after OmaGuake modified it")
                 needs_restore = True
@@ -1371,6 +1392,13 @@ def restore_configuration():
             if needs_restore:
                 if not entry.get("existed", True):
                     target = p.resolve()
+                    try:
+                        live_ident = _identity(os.stat(target), target)
+                    except FileNotFoundError:
+                        live_ident = None
+                    if live_ident != current_expected:
+                        raise ConcurrentEditError(
+                            f"refusing to unlink {p}: it changed before restore")
                     if target.exists():
                         os.unlink(target)
                 else:
