@@ -835,11 +835,30 @@ def _save_restore_state(state):
 
 
 def _has_pending_restore():
+    state_file = Path(RESTORE_STATE_FILE)
+    try:
+        os.lstat(state_file)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
     try:
         state = _load_restore_state()
         return bool(state and state.get("files"))
     except Exception:
-        return False
+        return True
+
+
+def _validate_restore_state(state):
+    if not isinstance(state, dict):
+        raise ValueError("recovery journal root must be a JSON object")
+    files = state.get("files")
+    if not isinstance(files, dict):
+        raise ValueError("recovery journal 'files' must be a JSON object")
+    for k, entry in files.items():
+        if not isinstance(k, str) or not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+            raise ValueError("recovery journal contains a malformed file entry")
+    return state
 
 
 def _load_restore_state():
@@ -850,7 +869,10 @@ def _load_restore_state():
         return None
     if stat.S_ISLNK(st.st_mode):
         raise RuntimeError(f"refusing to read restore state from symlink {state_file}")
-    return json.loads(_read_nofollow_text(state_file))
+    if not stat.S_ISREG(st.st_mode):
+        raise RuntimeError(f"recovery journal {state_file} is not a regular file")
+    parsed = json.loads(_read_nofollow_text(state_file))
+    return _validate_restore_state(parsed)
 
 
 def _clear_restore_state():
@@ -1002,10 +1024,31 @@ def apply_configuration(
     if enable_gestures and disable_gestures:
         gesture_plans, gesture_plan_failed = _plan_gesture_conflict_edits(gesture_fingers)
 
+    # Load any existing recovery journal BEFORE modifying anything: if a
+    # journal file already exists on disk and cannot be read or parsed, keep it
+    # intact and stop instead of treating it as absent and overwriting it.
     try:
         prev_restore = _load_restore_state()
-    except Exception:
-        prev_restore = None
+    except Exception as e:
+        msg = (
+            f"Existing recovery journal ({RESTORE_STATE_FILE}) could not be read or parsed ({e}). "
+            "The recovery record was kept intact; discard recovery explicitly before applying changes."
+        )
+        return {
+            "success": False,
+            "partial": True,
+            "journal_mismatch": True,
+            "mismatch_files": [],
+            "bindings_updated": False,
+            "gestures_updated": [],
+            "gestures_failed": [],
+            "reload_ok": False,
+            "reload_error": "",
+            "can_restore": False,
+            "can_discard_recovery": True,
+            "error": msg,
+            "message": msg,
+        }
     had_prior_restore = bool(prev_restore and prev_restore.get("files"))
     prev_restore_snapshot = copy.deepcopy(prev_restore) if had_prior_restore else None
 
@@ -1363,7 +1406,13 @@ def restore_configuration():
     try:
         state = _load_restore_state()
     except Exception as e:
-        return {"success": False, "error": f"Could not read restore state: {e}"}
+        return {
+            "success": False,
+            "journal_mismatch": True,
+            "can_restore": False,
+            "can_discard_recovery": True,
+            "error": f"Could not read restore state: {e}",
+        }
     if not state or not state.get("files"):
         return {"success": False, "error": "No pending configuration changes to restore."}
 

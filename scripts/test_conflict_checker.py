@@ -450,6 +450,57 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertTrue(r_inode["journal_mismatch"])
         self.assertEqual(self.content(), written_bytes)
 
+    def test_malformed_or_unreadable_journal_stops_apply_and_is_preserved(self):
+        # Finding: an existing unreadable or malformed recovery journal must
+        # NOT be treated as absent or overwritten by Apply or Retry.
+        orig_lua = self.content()
+        self.restore_file.parent.mkdir(parents=True, exist_ok=True)
+        corrupt_payload = '{"files": "corrupt'
+        self.restore_file.write_text(corrupt_payload)
+
+        for retry_flag in (False, True):
+            res = cc.apply_configuration("CTRL + SPACE", False, retry=retry_flag)
+            self.assertFalse(res["success"])
+            self.assertTrue(res["partial"])
+            self.assertTrue(res["journal_mismatch"])
+            self.assertFalse(res["can_restore"])
+            self.assertTrue(res["can_discard_recovery"])
+            self.assertEqual(self.content(), orig_lua)
+            self.assertEqual(self.restore_file.read_text(), corrupt_payload)
+
+        # Schema-invalid JSON (e.g. non-dict / invalid entry) also stops safely.
+        self.restore_file.write_text('{"files": ["not-a-dict"]}')
+        res_schema = cc.apply_configuration("CTRL + SPACE", False)
+        self.assertFalse(res_schema["success"])
+        self.assertTrue(res_schema["journal_mismatch"])
+        self.assertEqual(self.restore_file.read_text(), '{"files": ["not-a-dict"]}')
+
+        # Unreadable journal (PermissionError / 0000) stops without overwriting.
+        self.restore_file.write_text('{"files": {}}')
+        with mock.patch.object(cc, "_read_nofollow_text", side_effect=PermissionError("denied")):
+            res_unreadable = cc.apply_configuration("CTRL + SPACE", False, retry=True)
+        self.assertFalse(res_unreadable["success"])
+        self.assertTrue(res_unreadable["journal_mismatch"])
+        self.assertTrue(res_unreadable["can_discard_recovery"])
+        self.assertEqual(self.content(), orig_lua)
+        self.assertEqual(self.restore_file.read_text(), '{"files": {}}')
+
+        # status reports pending_restore=True and restore refuses cleanly.
+        self.restore_file.write_text(corrupt_payload)
+        self.assertTrue(cc.get_current_omaguake_status()["pending_restore"])
+        r_res = cc.restore_configuration()
+        self.assertFalse(r_res["success"])
+        self.assertTrue(r_res["journal_mismatch"])
+        self.assertTrue(r_res["can_discard_recovery"])
+        self.assertEqual(self.restore_file.read_text(), corrupt_payload)
+
+        # Explicit discard clears it and allows a fresh apply.
+        d_res = cc.discard_recovery()
+        self.assertTrue(d_res["success"], d_res)
+        self.assertFalse(self.restore_file.exists())
+        res_ok = cc.apply_configuration("CTRL + SPACE", False)
+        self.assertTrue(res_ok["success"], res_ok)
+
     def test_intervening_edit_between_plan_and_gesture_rewrite_is_rejected_not_erased(self):
         # Finding: gesture rewrites must bind strictly to their journaled
         # input; an intervening edit after planning must raise
