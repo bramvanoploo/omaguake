@@ -78,6 +78,7 @@ PanelWindow {
   property bool gestureConflictDialogOpen: false
 
   // Partial / Failed Apply Recovery Dialog state
+  property bool hasPendingRestore: false
   property bool applyResultDialogOpen: false
   property bool applyResultPartial: false
   property bool applyResultCanRestore: false
@@ -656,6 +657,10 @@ PanelWindow {
                 if (s.applied_key) root.currentKeybinding = s.applied_key
                 if (s.applied_gestures !== undefined) root.gesturesEnabled = s.applied_gestures
                 if (s.applied_gesture_fingers !== undefined) root.gestureFingers = s.applied_gesture_fingers
+                root.hasPendingRestore = s.pending_restore === true
+                if (root.applyResultDialogOpen && root.hasPendingRestore) {
+                  root.applyResultCanRestore = true
+                }
               } catch(e) {}
             }
           }

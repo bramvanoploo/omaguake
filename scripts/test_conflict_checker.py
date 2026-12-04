@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import stat
 import struct
 import subprocess
 import sys
@@ -242,8 +243,12 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertTrue(res["can_restore"])
 
         state = json.loads(self.restore_file.read_text())
-        self.assertEqual(len(state["files"]), 1)
         self.assertIn(str(real_lua.resolve()), state["files"])
+        # No duplicate entry for bindings.lua (only tracked-bindings.lua + z_fail.lua).
+        self.assertEqual(
+            [e["resolved"] for e in state["files"].values()].count(str(real_lua.resolve())),
+            1,
+        )
 
         r_res = cc.restore_configuration()
         self.assertTrue(r_res["success"], r_res)
@@ -291,6 +296,103 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertTrue(r_res["success"], r_res)
         self.assertEqual(self.content(), orig_lua)
         self.assertFalse(self.restore_file.exists())
+
+    def test_recovery_record_saved_privately_before_first_edit_and_aborts_if_unwritable(self):
+        # Recovery state must be written (0600) BEFORE any config file is
+        # touched; if writing recovery fails, zero config files are edited.
+        orig_lua = self.content()
+        cfg = pathlib.Path(self.tmp.name) / "input.lua"
+        orig_cfg = 'hl.gesture({ fingers = 3, direction = "down" })\n'
+        cfg.write_text(orig_cfg)
+
+        write_order = []
+        real_save = cc._save_restore_state
+        real_atomic_write = cc.atomic_write
+
+        def spy_save(state):
+            write_order.append("save_restore")
+            return real_save(state)
+
+        def spy_write(path, content, expected=cc._NO_EXPECTED):
+            write_order.append(("write", pathlib.Path(path).name))
+            return real_atomic_write(path, content, expected)
+
+        with mock.patch.object(cc, "_save_restore_state", spy_save), \
+             mock.patch.object(cc, "atomic_write", spy_write):
+            res = cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+        self.assertTrue(res["success"], res)
+        self.assertGreaterEqual(len(write_order), 3)
+        self.assertEqual(write_order[0], "save_restore")
+
+        # Now fail _save_restore_state before first edit: configs stay untouched.
+        cfg2 = pathlib.Path(self.tmp.name) / "input2.lua"
+        orig_cfg2 = 'hl.gesture({ fingers = 3, direction = "up" })\n'
+        cfg2.write_text(orig_cfg2)
+        lua_before = self.content()
+        with mock.patch.object(cc, "_save_restore_state", side_effect=PermissionError("state dir readonly")):
+            res2 = cc.apply_configuration("F12", True, 3, disable_gestures=True)
+        self.assertFalse(res2["success"])
+        self.assertFalse(res2["partial"])
+        self.assertEqual(self.content(), lua_before)
+        self.assertEqual(cfg2.read_text(), orig_cfg2)
+
+    def test_interrupted_apply_after_bindings_write_keeps_private_recovery_and_restores(self):
+        # Simulate an interruption (or post-write state flush failure) right
+        # after bindings.lua is replaced and before gesture edits finish:
+        # pending-restore.json is already on disk at 0600 and restores cleanly.
+        orig_lua = self.content()
+        cfg = pathlib.Path(self.tmp.name) / "input.lua"
+        orig_cfg = 'hl.gesture({ fingers = 3, direction = "down" })\n'
+        cfg.write_text(orig_cfg)
+
+        real_atomic_write = cc.atomic_write
+
+        def interrupt_after_bindings(path, content, expected=cc._NO_EXPECTED):
+            res_id = real_atomic_write(path, content, expected)
+            if pathlib.Path(path) == self.lua:
+                raise KeyboardInterrupt("simulated mid-apply interruption")
+            return res_id
+
+        with mock.patch.object(cc, "atomic_write", interrupt_after_bindings):
+            with self.assertRaises(KeyboardInterrupt):
+                cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+
+        self.assertTrue(self.restore_file.exists())
+        self.assertEqual(stat.S_IMODE(os.stat(self.restore_file).st_mode), 0o600)
+        self.assertIn("BEGIN bramvanoploo.omaguake", self.content())
+        self.assertEqual(cfg.read_text(), orig_cfg)
+
+        # Restore reverts bindings.lua (even though expected_after was never
+        # flushed) and leaves untouched input.lua intact.
+        r_res = cc.restore_configuration()
+        self.assertTrue(r_res["success"], r_res)
+        self.assertEqual(self.content(), orig_lua)
+        self.assertEqual(cfg.read_text(), orig_cfg)
+        self.assertFalse(self.restore_file.exists())
+
+    def test_post_write_state_flush_failure_retains_recovery_and_fails_loudly(self):
+        orig_lua = self.content()
+        real_save = cc._save_restore_state
+        calls = {"n": 0}
+
+        def fail_second_save(state):
+            calls["n"] += 1
+            if calls["n"] >= 2:
+                raise OSError(errno.ENOSPC, "no space left")
+            return real_save(state)
+
+        with mock.patch.object(cc, "_save_restore_state", fail_second_save):
+            res = cc.apply_configuration("CTRL + SPACE", False)
+
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        self.assertTrue(res["can_restore"])
+        self.assertTrue(self.restore_file.exists())
+        self.assertEqual(stat.S_IMODE(os.stat(self.restore_file).st_mode), 0o600)
+
+        r_res = cc.restore_configuration()
+        self.assertTrue(r_res["success"], r_res)
+        self.assertEqual(self.content(), orig_lua)
 
     def test_failed_hyprctl_reload_reports_partial_and_retry_succeeds(self):
         def failing_reload(*a, **k):

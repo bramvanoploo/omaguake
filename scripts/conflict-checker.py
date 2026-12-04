@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import base64
+import hashlib
 import sys
 import os
 import re
@@ -385,7 +386,7 @@ def get_current_omaguake_status():
     # Check the finger count actually in use (or the 3-finger default we suggest),
     # so the overlay banner stays correct when 4-finger gestures are applied.
     gest_res = check_gesture_conflict(applied_fingers)
-    
+
     return {
         "applied_key": applied_key,
         "applied_gestures": applied_gestures,
@@ -395,7 +396,8 @@ def get_current_omaguake_status():
         "suggested_key_conflict_message": s_conflict_msg,
         "suggested_gesture_conflict": gest_res["conflict"],
         "suggested_gesture_conflict_message": gest_res["message"] if gest_res["conflict"] else "",
-        "key_suggestions": find_free_suggestions(suggested_chord if s_conflict else "")
+        "key_suggestions": find_free_suggestions(suggested_chord if s_conflict else ""),
+        "pending_restore": _has_pending_restore(),
     }
 
 class ConcurrentEditError(RuntimeError):
@@ -627,41 +629,76 @@ def backup_file(path):
         raise
     return bak
 
-def disable_gesture_conflicts_in_configs(target_fingers):
+def _rewrite_gestures_in_text(content, target_fingers):
     pattern = re.compile(r'(\n?[ \t]*hl\.gesture\s*\(\s*\{([^}]+)\}\s*\)[ \t]*)', re.DOTALL)
-    updated = []
-    failed = []
+
+    def repl(m):
+        full_match = m.group(1)
+        inner = m.group(2)
+        mf = re.search(r'fingers\s*=\s*(\d+)', inner)
+        if not mf or int(mf.group(1)) != target_fingers:
+            return full_match
+        md = re.search(r'direction\s*=\s*[\"\']([^\"\']+)[\"\']', inner)
+        if not md or md.group(1).lower() not in ["up", "down", "vertical"]:
+            return full_match
+        lines = full_match.strip("\n").splitlines()
+        commented = "\n".join("-- " + l for l in lines)
+        return "\n-- Disabled by OmaGuake (replaced with OmaGuake gesture)\n" + commented
+
+    parts = OWN_BLOCK_KEEP.split(content)
+    for i in range(len(parts)):
+        if not parts[i].startswith("-- BEGIN " + PLUGIN_ID):
+            parts[i] = pattern.sub(repl, parts[i])
+    return "".join(parts)
+
+
+def _plan_gesture_conflict_edits(target_fingers):
+    planned = []
+    plan_failed = []
     seen_resolved = set()
     for p in _iter_hypr_config_files():
         resolved = str(p.resolve())
         if resolved in seen_resolved:
             continue
         seen_resolved.add(resolved)
+        try:
+            content, expected = read_stable(p)
+            new_content = _rewrite_gestures_in_text(content, target_fingers)
+            if new_content != content:
+                planned.append({
+                    "path": p,
+                    "resolved": resolved,
+                    "content": content,
+                    "expected": expected,
+                    "new_content": new_content,
+                })
+        except Exception as e:
+            warn(f"could not read gesture config {p}", e)
+            plan_failed.append({"path": str(p), "error": str(e)})
+    return planned, plan_failed
+
+
+def disable_gesture_conflicts_in_configs(target_fingers, planned=None, on_backup=None, on_written=None):
+    if planned is None:
+        planned, failed = _plan_gesture_conflict_edits(target_fingers)
+    else:
+        failed = []
+    updated = []
+    for item in planned:
+        p = item["path"]
+        resolved = item["resolved"]
         bak = None
         try:
             content, expected = read_stable(p)
-            def repl(m):
-                full_match = m.group(1)
-                inner = m.group(2)
-                mf = re.search(r'fingers\s*=\s*(\d+)', inner)
-                if not mf or int(mf.group(1)) != target_fingers:
-                    return full_match
-                md = re.search(r'direction\s*=\s*[\"\']([^\"\']+)[\"\']', inner)
-                if not md or md.group(1).lower() not in ["up", "down", "vertical"]:
-                    return full_match
-                lines = full_match.strip("\n").splitlines()
-                commented = "\n".join("-- " + l for l in lines)
-                return "\n-- Disabled by OmaGuake (replaced with OmaGuake gesture)\n" + commented
-
-            parts = OWN_BLOCK_KEEP.split(content)
-            for i in range(len(parts)):
-                if not parts[i].startswith("-- BEGIN " + PLUGIN_ID):
-                    parts[i] = pattern.sub(repl, parts[i])
-            new_content = "".join(parts)
+            new_content = _rewrite_gestures_in_text(content, target_fingers)
             if new_content != content:
                 # One-way edit: keep a copy so the user can undo it.
                 bak = backup_file(p)
+                if on_backup is not None and bak is not None:
+                    on_backup(resolved, str(bak))
                 id_after = atomic_write(p, new_content, expected)
+                if on_written is not None:
+                    on_written(resolved, id_after)
                 updated.append({
                     "path": str(p),
                     "resolved": resolved,
@@ -734,13 +771,25 @@ def _read_nofollow_text(path):
         return f.read()
 
 
+def _sha256_text(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def _save_restore_state(state):
     state_file = Path(RESTORE_STATE_FILE)
     state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if state_file.parent.is_symlink():
+        raise RuntimeError(f"refusing to write restore state into symlink dir {state_file.parent}")
+    try:
+        if os.stat(state_file.parent).st_uid == os.getuid():
+            os.chmod(state_file.parent, 0o700)
+    except OSError:
+        pass
     if state_file.is_symlink():
         raise RuntimeError(f"refusing to write restore state through symlink {state_file}")
     fd, tmp_name = tempfile.mkstemp(dir=str(state_file.parent), prefix=state_file.name + ".tmp.")
     try:
+        os.chmod(tmp_name, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f)
         os.replace(tmp_name, state_file)
@@ -750,6 +799,14 @@ def _save_restore_state(state):
         except OSError:
             pass
         raise
+
+
+def _has_pending_restore():
+    try:
+        state = _load_restore_state()
+        return bool(state and state.get("files"))
+    except Exception:
+        return False
 
 
 def _load_restore_state():
@@ -901,104 +958,174 @@ def apply_configuration(
     block_lines.append("")
 
     new_content = cleaned + "\n" + "\n".join(block_lines)
+    will_write_bindings = expected is None or new_content != existing
+    bindings_resolved = str(BINDINGS_LUA.resolve())
 
-    prev_restore = None
-    if retry:
+    # Plan all edits and save a private (0600) recovery record BEFORE touching
+    # any config file on disk, so an interruption or state-write failure can
+    # never leave settings modified without Restore available.
+    gesture_plans = []
+    gesture_plan_failed = []
+    if enable_gestures and disable_gestures:
+        gesture_plans, gesture_plan_failed = _plan_gesture_conflict_edits(gesture_fingers)
+
+    try:
+        prev_restore = _load_restore_state()
+    except Exception:
+        prev_restore = None
+    had_prior_restore = bool(prev_restore and prev_restore.get("files"))
+
+    files = dict(prev_restore.get("files", {})) if had_prior_restore else {}
+    gest_paths = list(prev_restore.get("gestures_updated_paths", [])) if had_prior_restore else []
+
+    def _register_planned_file(path_obj, resolved, existed, prev_content, exp_before, planned_hashes):
+        if resolved in files:
+            prev_entry = files[resolved]
+            prev_exp_after = _identity_from_json(prev_entry.get("expected_after"))
+            prev_hashes = prev_entry.get("planned_sha256s") or []
+            if retry or exp_before == prev_exp_after or (
+                prev_content is not None and _sha256_text(prev_content) in prev_hashes
+            ):
+                merged_hashes = list(prev_hashes)
+                for h in planned_hashes:
+                    if h not in merged_hashes:
+                        merged_hashes.append(h)
+                prev_entry["planned_sha256s"] = merged_hashes
+                return
+        files[resolved] = {
+            "path": str(path_obj),
+            "resolved": resolved,
+            "existed": existed,
+            "prev_content": prev_content if existed else None,
+            "expected_before": _identity_to_json(exp_before),
+            "planned_sha256s": list(planned_hashes),
+            "expected_after": None,
+            "cleanup_backups": [],
+        }
+
+    if will_write_bindings:
+        b_hashes = [_sha256_text(new_content)]
+        if enable_gestures and disable_gestures:
+            after_gest = _rewrite_gestures_in_text(new_content, gesture_fingers)
+            if after_gest != new_content:
+                b_hashes.append(_sha256_text(after_gest))
+        _register_planned_file(
+            BINDINGS_LUA, bindings_resolved, expected is not None, existing, expected, b_hashes
+        )
+
+    for item in gesture_plans:
+        if item["resolved"] == bindings_resolved and will_write_bindings:
+            # Already registered above with bindings.lua's original pre-edit
+            # content and both step hashes.
+            continue
+        _register_planned_file(
+            item["path"],
+            item["resolved"],
+            True,
+            item["content"],
+            item["expected"],
+            [_sha256_text(item["new_content"])],
+        )
+
+    if files:
         try:
-            prev_restore = _load_restore_state()
-        except Exception:
-            prev_restore = None
+            _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+        except Exception as e:
+            return {
+                "success": False,
+                "partial": had_prior_restore,
+                "can_restore": had_prior_restore,
+                "error": f"Could not save recovery record before editing configs: {e}",
+            }
 
     bindings_updated = False
     bindings_id_after = expected
-    if expected is None or new_content != existing:
+    state_write_error = ""
+    if will_write_bindings:
         try:
             bindings_id_after = atomic_write(BINDINGS_LUA, new_content, expected)
             bindings_updated = True
         except Exception as e:
             # No direct-write fallback: a half-written bindings.lua breaks
-            # every keybinding on the machine. Fail loudly instead.
-            return {"success": False, "partial": False, "error": f"Could not update {BINDINGS_LUA}: {e}"}
+            # every keybinding on the machine. If nothing was previously pending,
+            # remove the pre-edit recovery record since nothing changed on disk.
+            if not had_prior_restore:
+                try:
+                    _clear_restore_state()
+                except Exception:
+                    pass
+            return {
+                "success": False,
+                "partial": had_prior_restore,
+                "can_restore": had_prior_restore,
+                "error": f"Could not update {BINDINGS_LUA}: {e}",
+            }
+        files[bindings_resolved]["expected_after"] = _identity_to_json(bindings_id_after)
+        try:
+            _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+        except Exception as e:
+            state_write_error = f"Could not update recovery record: {e}"
 
     gestures_updated = []
-    gestures_failed = []
-    if enable_gestures and disable_gestures:
+    gestures_failed = list(gesture_plan_failed)
+    if enable_gestures and disable_gestures and gesture_plans:
+        def _on_backup(resolved, bak_path):
+            entry = files.get(resolved)
+            if entry is not None and bak_path not in entry.setdefault("cleanup_backups", []):
+                entry["cleanup_backups"].append(bak_path)
+                _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+
+        def _on_written(resolved, id_after):
+            entry = files.get(resolved)
+            if entry is not None:
+                entry["expected_after"] = _identity_to_json(id_after)
+                if entry["path"] not in gest_paths:
+                    gest_paths.append(entry["path"])
+                try:
+                    _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+                except Exception as e:
+                    nonlocal state_write_error
+                    if not state_write_error:
+                        state_write_error = f"Could not update recovery record: {e}"
+
         # Disable the user's conflicting gestures only after our replacement
         # block is committed: doing it before the write left the gestures
         # disabled with no replacement when the write failed. The pass skips
         # our own block, so the hl.gesture lines above stay untouched.
-        gest_res = disable_gesture_conflicts_in_configs(gesture_fingers)
+        gest_res = disable_gesture_conflicts_in_configs(
+            gesture_fingers,
+            planned=gesture_plans,
+            on_backup=_on_backup,
+            on_written=_on_written,
+        )
         gestures_updated = gest_res["updated"]
-        gestures_failed = gest_res["failed"]
+        gestures_failed.extend(gest_res["failed"])
+        for g in gestures_updated:
+            if g["path"] not in gest_paths:
+                gest_paths.append(g["path"])
 
     # Reload hyprland
     reload_ok, reload_err = _run_hyprctl_reload()
     if not reload_ok:
         warn(f"hyprctl reload failed: {reload_err}")
 
-    if gestures_failed or not reload_ok:
-        # Build/merge restoration state keyed by resolved path so a file
-        # touched by both bindings and gesture passes has one recovery entry
-        # with the pre-transaction state and latest post-write identity.
-        restore_state = prev_restore if (retry and prev_restore) else {}
-        files = dict(restore_state.get("files", {}))
-        bindings_resolved = str(BINDINGS_LUA.resolve())
-
-        if bindings_updated:
-            if bindings_resolved not in files:
-                files[bindings_resolved] = {
-                    "path": str(BINDINGS_LUA),
-                    "resolved": bindings_resolved,
-                    "existed": expected is not None,
-                    "prev_content": existing if expected is not None else None,
-                    "backup": "",
-                    "cleanup_backups": [],
-                    "expected_after": _identity_to_json(bindings_id_after),
-                }
-            else:
-                files[bindings_resolved]["expected_after"] = _identity_to_json(bindings_id_after)
-
-        for g in gestures_updated:
-            res_key = g["resolved"]
-            bak_path = g["backup"]
-            if res_key not in files:
-                files[res_key] = {
-                    "path": g["path"],
-                    "resolved": res_key,
-                    "existed": True,
-                    "prev_content": None,
-                    "backup": bak_path,
-                    "cleanup_backups": [bak_path] if bak_path else [],
-                    "expected_after": g["expected_after"],
-                }
-            else:
-                files[res_key]["expected_after"] = g["expected_after"]
-                if bak_path and bak_path not in files[res_key].setdefault("cleanup_backups", []):
-                    files[res_key]["cleanup_backups"].append(bak_path)
-
-        gest_paths = list(restore_state.get("gestures_updated_paths", []))
-        for g in gestures_updated:
-            if g["path"] not in gest_paths:
-                gest_paths.append(g["path"])
-
-        if files:
-            restore_state = {"files": files, "gestures_updated_paths": gest_paths}
-        else:
-            restore_state = {}
-
+    if gestures_failed or not reload_ok or state_write_error:
         can_restore = bool(files)
-        if can_restore:
+        if files and state_write_error:
+            # Try one more flush; even if it fails, the pre-edit recovery
+            # record saved before the first write remains on disk.
             try:
-                _save_restore_state(restore_state)
-            except Exception as e:
-                warn("could not persist restore state", e)
-                can_restore = False
+                _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+            except Exception:
+                pass
 
         errs = []
         if gestures_failed:
             errs.append("; ".join(f"{Path(item['path']).name}: {item['error']}" for item in gestures_failed))
         if not reload_ok:
             errs.append(f"Hyprland reload failed: {reload_err}")
+        if state_write_error:
+            errs.append(state_write_error)
         err_msg = " ".join(errs)
         return {
             "success": False,
@@ -1017,6 +1144,18 @@ def apply_configuration(
         _clear_restore_state()
     except Exception as e:
         warn("could not clear restore state", e)
+        return {
+            "success": False,
+            "partial": True,
+            "bindings_updated": bindings_updated or (bindings_resolved in files),
+            "gestures_updated": gest_paths,
+            "gestures_failed": [],
+            "reload_ok": True,
+            "reload_error": "",
+            "can_restore": True,
+            "error": f"Could not clear recovery record after update: {e}",
+            "message": f"Could not clear recovery record after update: {e}",
+        }
 
     return {
         "success": True,
@@ -1029,7 +1168,7 @@ def apply_configuration(
 
 
 def restore_configuration():
-    """Restore files modified by the last partial apply_configuration run."""
+    """Restore files modified by the last partial or interrupted apply run."""
     try:
         state = _load_restore_state()
     except Exception as e:
@@ -1044,25 +1183,42 @@ def restore_configuration():
     for res_key, entry in state.get("files", {}).items():
         p = Path(entry["path"])
         try:
-            _, current_expected = read_stable(p)
+            cur_content, current_expected = read_stable(p)
             exp_after = _identity_from_json(entry.get("expected_after"))
-            if exp_after is not None and current_expected != exp_after:
-                raise ConcurrentEditError(
-                    f"refusing to restore {p}: it changed after OmaGuake modified it")
+            exp_before = _identity_from_json(entry.get("expected_before"))
+            planned_hashes = entry.get("planned_sha256s") or []
 
-            if not entry.get("existed", True):
-                target = p.resolve()
-                if target.exists():
-                    os.unlink(target)
+            if exp_after is not None:
+                if current_expected != exp_after:
+                    raise ConcurrentEditError(
+                        f"refusing to restore {p}: it changed after OmaGuake modified it")
+                needs_restore = True
             else:
-                if entry.get("prev_content") is not None:
-                    restore_content = entry["prev_content"]
+                # Interrupted before expected_after was flushed: check whether the
+                # file is still untouched (exp_before) or holds one of our
+                # planned pre-recorded contents.
+                if current_expected == exp_before:
+                    needs_restore = False
+                elif current_expected is not None and _sha256_text(cur_content) in planned_hashes:
+                    needs_restore = True
                 else:
-                    bak = Path(entry["backup"]) if entry.get("backup") else None
-                    if bak is None or not bak.exists() or bak.is_symlink():
-                        raise RuntimeError(f"backup {bak} is missing or unsafe")
-                    restore_content = _read_nofollow_text(bak)
-                atomic_write(p, restore_content, current_expected)
+                    raise ConcurrentEditError(
+                        f"refusing to restore {p}: it changed after OmaGuake planned the edit")
+
+            if needs_restore:
+                if not entry.get("existed", True):
+                    target = p.resolve()
+                    if target.exists():
+                        os.unlink(target)
+                else:
+                    if entry.get("prev_content") is not None:
+                        restore_content = entry["prev_content"]
+                    else:
+                        bak = Path(entry["backup"]) if entry.get("backup") else None
+                        if bak is None or not bak.exists() or bak.is_symlink():
+                            raise RuntimeError(f"backup {bak} is missing or unsafe")
+                        restore_content = _read_nofollow_text(bak)
+                    atomic_write(p, restore_content, current_expected)
 
             for bak_str in entry.get("cleanup_backups", []):
                 if not bak_str:
@@ -1073,7 +1229,8 @@ def restore_configuration():
                         os.unlink(bp)
                 except OSError:
                     pass
-            restored.append(str(p))
+            if needs_restore:
+                restored.append(str(p))
         except Exception as e:
             failed.append({"path": str(p), "error": str(e)})
             remaining_files[res_key] = entry
