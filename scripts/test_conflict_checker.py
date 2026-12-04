@@ -176,10 +176,10 @@ class TestApplyConfiguration(unittest.TestCase):
         cfg_fail.write_text(orig_b)
         real_atomic_write = cc.atomic_write
 
-        def fail_second_gesture(path, content, expected=cc._NO_EXPECTED):
+        def fail_second_gesture(path, content, expected=cc._NO_EXPECTED, on_staged=None):
             if pathlib.Path(path) == cfg_fail:
                 raise PermissionError("simulated failure on second gesture file")
-            return real_atomic_write(path, content, expected)
+            return real_atomic_write(path, content, expected, on_staged=on_staged)
 
         with mock.patch.object(cc, "atomic_write", fail_second_gesture):
             res = cc.apply_configuration(
@@ -228,10 +228,10 @@ class TestApplyConfiguration(unittest.TestCase):
         cfg_fail.write_text('hl.gesture({ fingers = 3, direction = "up" })\n')
         real_atomic_write = cc.atomic_write
 
-        def fail_second_file(path, content, expected=cc._NO_EXPECTED):
+        def fail_second_file(path, content, expected=cc._NO_EXPECTED, on_staged=None):
             if pathlib.Path(path) == cfg_fail:
                 raise PermissionError("simulated failure on z_fail.lua")
-            return real_atomic_write(path, content, expected)
+            return real_atomic_write(path, content, expected, on_staged=on_staged)
 
         with mock.patch.object(cc, "atomic_write", fail_second_file):
             res = cc.apply_configuration(
@@ -313,9 +313,9 @@ class TestApplyConfiguration(unittest.TestCase):
             write_order.append("save_restore")
             return real_save(state)
 
-        def spy_write(path, content, expected=cc._NO_EXPECTED):
+        def spy_write(path, content, expected=cc._NO_EXPECTED, on_staged=None):
             write_order.append(("write", pathlib.Path(path).name))
-            return real_atomic_write(path, content, expected)
+            return real_atomic_write(path, content, expected, on_staged=on_staged)
 
         with mock.patch.object(cc, "_save_restore_state", spy_save), \
              mock.patch.object(cc, "atomic_write", spy_write):
@@ -347,8 +347,8 @@ class TestApplyConfiguration(unittest.TestCase):
 
         real_atomic_write = cc.atomic_write
 
-        def interrupt_after_bindings(path, content, expected=cc._NO_EXPECTED):
-            res_id = real_atomic_write(path, content, expected)
+        def interrupt_after_bindings(path, content, expected=cc._NO_EXPECTED, on_staged=None):
+            res_id = real_atomic_write(path, content, expected, on_staged=on_staged)
             if pathlib.Path(path) == self.lua:
                 raise KeyboardInterrupt("simulated mid-apply interruption")
             return res_id
@@ -371,17 +371,37 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertFalse(self.restore_file.exists())
 
     def test_post_write_state_flush_failure_retains_recovery_and_fails_loudly(self):
+        # 1. Failing the pre-publish staged-identity flush (call #2) aborts
+        #    before os.replace: bindings.lua remains completely untouched.
         orig_lua = self.content()
         real_save = cc._save_restore_state
         calls = {"n": 0}
 
-        def fail_second_save(state):
+        def fail_staged_save(state):
             calls["n"] += 1
-            if calls["n"] >= 2:
-                raise OSError(errno.ENOSPC, "no space left")
+            if calls["n"] == 2:
+                raise OSError(errno.ENOSPC, "no space left during on_staged")
             return real_save(state)
 
-        with mock.patch.object(cc, "_save_restore_state", fail_second_save):
+        with mock.patch.object(cc, "_save_restore_state", fail_staged_save):
+            res_pre = cc.apply_configuration("CTRL + SPACE", False)
+
+        self.assertFalse(res_pre["success"])
+        self.assertFalse(res_pre["partial"])
+        self.assertEqual(self.content(), orig_lua)
+        self.assertFalse(self.restore_file.exists())
+
+        # 2. Failing the post-write flush (call #3, after os.replace) retains
+        #    pending_identity persisted before os.replace so Restore succeeds.
+        calls["n"] = 0
+
+        def fail_post_write_save(state):
+            calls["n"] += 1
+            if calls["n"] >= 3:
+                raise OSError(errno.ENOSPC, "no space left after publish")
+            return real_save(state)
+
+        with mock.patch.object(cc, "_save_restore_state", fail_post_write_save):
             res = cc.apply_configuration("CTRL + SPACE", False)
 
         self.assertFalse(res["success"])
@@ -393,6 +413,42 @@ class TestApplyConfiguration(unittest.TestCase):
         r_res = cc.restore_configuration()
         self.assertTrue(r_res["success"], r_res)
         self.assertEqual(self.content(), orig_lua)
+
+    def test_incomplete_journal_rejects_separate_save_with_identical_bytes_or_perm_change(self):
+        # Finding: if post-write journal update fails/interrupts, recovery must
+        # require the staged identity persisted before os.replace — never
+        # accepting another file with identical bytes or altered permissions.
+        real_save = cc._save_restore_state
+        calls = {"n": 0}
+
+        def fail_post_write_save(state):
+            calls["n"] += 1
+            if calls["n"] >= 3:
+                raise OSError(errno.ENOSPC, "no space left")
+            return real_save(state)
+
+        with mock.patch.object(cc, "_save_restore_state", fail_post_write_save):
+            res = cc.apply_configuration("CTRL + SPACE", False)
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        written_bytes = self.content()
+
+        # Case A: permission change on the published file (bytes identical).
+        os.chmod(self.lua, 0o600)
+        r_perm = cc.restore_configuration()
+        self.assertFalse(r_perm["success"])
+        self.assertTrue(r_perm["journal_mismatch"])
+        self.assertEqual(os.stat(self.lua).st_mode & 0o777, 0o600)
+
+        # Case B: separate editor writes identical bytes via a new inode.
+        os.chmod(self.lua, 0o644)
+        tmp_other = pathlib.Path(self.tmp.name) / "editor.tmp"
+        tmp_other.write_text(written_bytes)
+        os.replace(tmp_other, self.lua)
+        r_inode = cc.restore_configuration()
+        self.assertFalse(r_inode["success"])
+        self.assertTrue(r_inode["journal_mismatch"])
+        self.assertEqual(self.content(), written_bytes)
 
     def test_intervening_edit_between_plan_and_gesture_rewrite_is_rejected_not_erased(self):
         # Finding: gesture rewrites must bind strictly to their journaled
@@ -406,8 +462,8 @@ class TestApplyConfiguration(unittest.TestCase):
 
         real_atomic_write = cc.atomic_write
 
-        def edit_cfg_after_bindings(path, content, expected=cc._NO_EXPECTED):
-            res_id = real_atomic_write(path, content, expected)
+        def edit_cfg_after_bindings(path, content, expected=cc._NO_EXPECTED, on_staged=None):
+            res_id = real_atomic_write(path, content, expected, on_staged=on_staged)
             if pathlib.Path(path) == self.lua:
                 cfg.write_text(intervening)
             return res_id
@@ -443,8 +499,8 @@ class TestApplyConfiguration(unittest.TestCase):
         real_atomic_write = cc.atomic_write
         writes = {"n": 0}
 
-        def interrupt_after_second_bindings_write(path, content, expected=cc._NO_EXPECTED):
-            res_id = real_atomic_write(path, content, expected)
+        def interrupt_after_second_bindings_write(path, content, expected=cc._NO_EXPECTED, on_staged=None):
+            res_id = real_atomic_write(path, content, expected, on_staged=on_staged)
             if pathlib.Path(path) == self.lua:
                 writes["n"] += 1
                 if writes["n"] == 2:
@@ -479,12 +535,12 @@ class TestApplyConfiguration(unittest.TestCase):
         real_atomic_write = cc.atomic_write
         writes = {"n": 0}
 
-        def interrupt_before_second_write(path, content, expected=cc._NO_EXPECTED):
+        def interrupt_before_second_write(path, content, expected=cc._NO_EXPECTED, on_staged=None):
             if pathlib.Path(path) == self.lua:
                 writes["n"] += 1
                 if writes["n"] == 2:
                     raise KeyboardInterrupt("interrupted before second write")
-            return real_atomic_write(path, content, expected)
+            return real_atomic_write(path, content, expected, on_staged=on_staged)
 
         with mock.patch.object(cc, "atomic_write", interrupt_before_second_write):
             with self.assertRaises(KeyboardInterrupt):
@@ -568,10 +624,10 @@ class TestApplyConfiguration(unittest.TestCase):
         cfg_fail.write_text('hl.gesture({ fingers = 3, direction = "up" })\n')
         real_atomic_write = cc.atomic_write
 
-        def fail_second(path, content, expected=cc._NO_EXPECTED):
+        def fail_second(path, content, expected=cc._NO_EXPECTED, on_staged=None):
             if pathlib.Path(path) == cfg_fail:
                 raise PermissionError("denied")
-            return real_atomic_write(path, content, expected)
+            return real_atomic_write(path, content, expected, on_staged=on_staged)
 
         with mock.patch.object(cc, "atomic_write", fail_second):
             res = cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
@@ -649,10 +705,10 @@ class TestApplyConfiguration(unittest.TestCase):
         cfg.write_text('hl.gesture({ fingers = 3, direction = "down" })\n')
         real_atomic_write = cc.atomic_write
 
-        def fail_our_block(path, content, expected=cc._NO_EXPECTED):
+        def fail_our_block(path, content, expected=cc._NO_EXPECTED, on_staged=None):
             if "-- BEGIN bramvanoploo.omaguake" in content:
                 raise cc.ConcurrentEditError("simulated concurrent edit")
-            return real_atomic_write(path, content, expected)
+            return real_atomic_write(path, content, expected, on_staged=on_staged)
 
         with mock.patch.object(cc, "atomic_write", fail_our_block):
             res = cc.apply_configuration("", True, 3, disable_gestures=True)

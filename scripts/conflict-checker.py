@@ -522,7 +522,7 @@ def read_stable(path):
     content = Path(path).read_text(encoding="utf-8")
     return content, _identity(st, path)
 
-def atomic_write(path, content, expected=_NO_EXPECTED):
+def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
     """Replace `path` by writing a temp file next to the real file and
     renaming over it. A symlinked path (dotfile tracked in a repo) is
     resolved first: renaming the pathname would silently swap the symlink
@@ -537,7 +537,9 @@ def atomic_write(path, content, expected=_NO_EXPECTED):
     the caller read it (or None if the file did not exist); if it changed or
     appeared since, raise ConcurrentEditError so a concurrent edit - including
     one that lands while we stage the temp file - aborts the write instead of
-    being overwritten. Returns the post-write identity of `target`."""
+    being overwritten. If `on_staged` is provided, it is invoked with the
+    staged file's identity BEFORE `os.replace` publishes it. Returns the
+    staged identity actually published."""
     target = path.resolve()
     try:
         st = os.stat(target)
@@ -558,12 +560,11 @@ def atomic_write(path, content, expected=_NO_EXPECTED):
                     f"refusing to replace {target}: owned by uid {st.st_uid}, "
                     "ownership cannot be preserved") from e
             _copy_access(target, tmp_name, st)
-        # Freshness check immediately before the swap: a concurrent save or
-        # fresh creation that landed while we staged the temp file must be
-        # caught, not overwritten.
-        # The rename itself is unconditional, so this stays best-effort
-        # optimistic concurrency (an external editor could still win the last
-        # instant); shortcut: close the final gap with an flock if it matters.
+        # Capture the staged file's identity and persist it (via on_staged)
+        # BEFORE publishing, then verify freshness immediately before os.replace.
+        staged_identity = _identity(os.stat(tmp_name), tmp_name)
+        if on_staged is not None:
+            on_staged(staged_identity)
         if expected is not _NO_EXPECTED:
             try:
                 current = _identity(os.stat(target), target)
@@ -572,10 +573,6 @@ def atomic_write(path, content, expected=_NO_EXPECTED):
             if current != expected:
                 raise ConcurrentEditError(
                     f"refusing to replace {target}: it changed after it was read")
-        # Capture the identity of the staged file BEFORE publishing it: never
-        # sample the live pathname after os.replace, or a concurrent save by
-        # another editor in that window would be recorded as our own revision.
-        staged_identity = _identity(os.stat(tmp_name), tmp_name)
         os.replace(tmp_name, target)
     except BaseException:
         try:
@@ -688,6 +685,7 @@ def disable_gesture_conflicts_in_configs(
     planned=None,
     on_before_write=None,
     on_backup=None,
+    on_staged=None,
     on_written=None,
     on_write_failed=None,
 ):
@@ -717,13 +715,18 @@ def disable_gesture_conflicts_in_configs(
                     f"refusing to replace {p}: it changed after it was read")
 
             if on_before_write is not None:
-                on_before_write(resolved, expected, new_content)
+                on_before_write(resolved, expected)
 
             # One-way edit: keep a copy so the user can undo it.
             bak = backup_file(p)
             if on_backup is not None and bak is not None:
                 on_backup(resolved, str(bak))
-            id_after = atomic_write(p, new_content, expected)
+            staged_cb = (
+                (lambda st_id, _res=resolved, _txt=new_content: on_staged(_res, st_id, _txt))
+                if on_staged is not None
+                else None
+            )
+            id_after = atomic_write(p, new_content, expected, on_staged=staged_cb)
             if on_written is not None:
                 on_written(resolved, id_after, new_content)
             updated.append({
@@ -1018,8 +1021,11 @@ def apply_configuration(
             exp_in = _identity_from_json(entry.get("expected_before"))
         if exp_in is not None and cur_ident == exp_in:
             return True
-        next_hash = entry.get("next_sha256")
-        if next_hash and cur_content is not None and _sha256_text(cur_content) == next_hash:
+        pending_id = _identity_from_json(entry.get("pending_identity"))
+        pending_sha256 = entry.get("pending_sha256")
+        if pending_id is not None and cur_ident == pending_id:
+            if pending_sha256 and cur_content is not None and _sha256_text(cur_content) != pending_sha256:
+                return False
             return True
         return False
 
@@ -1069,8 +1075,7 @@ def apply_configuration(
     gest_paths = list(prev_restore_snapshot.get("gestures_updated_paths", [])) if had_prior_restore else []
     prior_resolved = set(files.keys())
 
-    def _register_planned_file(path_obj, resolved, existed, prev_content, exp_before, next_content):
-        next_hash = _sha256_text(next_content)
+    def _register_planned_file(path_obj, resolved, existed, prev_content, exp_before):
         if resolved in files:
             prev_entry = files[resolved]
             if not _entry_matches_disk(prev_entry, prev_content, exp_before):
@@ -1078,7 +1083,8 @@ def apply_configuration(
                     f"refusing to overwrite pending recovery entry for {path_obj}: file changed outside OmaGuake"
                 )
             prev_entry["expected_in"] = _identity_to_json(exp_before)
-            prev_entry["next_sha256"] = next_hash
+            prev_entry["pending_identity"] = None
+            prev_entry["pending_sha256"] = None
             prev_entry["expected_after"] = None
             prev_entry["expected_sha256"] = None
             return
@@ -1089,7 +1095,8 @@ def apply_configuration(
             "prev_content": prev_content if existed else None,
             "expected_before": _identity_to_json(exp_before),
             "expected_in": _identity_to_json(exp_before),
-            "next_sha256": next_hash,
+            "pending_identity": None,
+            "pending_sha256": None,
             "expected_after": None,
             "expected_sha256": None,
             "cleanup_backups": [],
@@ -1098,7 +1105,7 @@ def apply_configuration(
     try:
         if will_write_bindings:
             _register_planned_file(
-                BINDINGS_LUA, bindings_resolved, expected is not None, existing, expected, new_content
+                BINDINGS_LUA, bindings_resolved, expected is not None, existing, expected
             )
 
         for item in gesture_plans:
@@ -1112,7 +1119,6 @@ def apply_configuration(
                 True,
                 item["content"],
                 item["expected"],
-                item["new_content"],
             )
     except ConcurrentEditError as e:
         return {
@@ -1146,8 +1152,16 @@ def apply_configuration(
     bindings_id_after = expected
     state_write_error = ""
     if will_write_bindings:
+        def _on_bindings_staged(staged_id):
+            entry = files[bindings_resolved]
+            entry["pending_identity"] = _identity_to_json(staged_id)
+            entry["pending_sha256"] = _sha256_text(new_content)
+            _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+
         try:
-            bindings_id_after = atomic_write(BINDINGS_LUA, new_content, expected)
+            bindings_id_after = atomic_write(
+                BINDINGS_LUA, new_content, expected, on_staged=_on_bindings_staged
+            )
             bindings_updated = True
         except Exception as e:
             # No direct-write fallback: a half-written bindings.lua breaks
@@ -1171,7 +1185,8 @@ def apply_configuration(
             }
         files[bindings_resolved]["expected_after"] = _identity_to_json(bindings_id_after)
         files[bindings_resolved]["expected_sha256"] = _sha256_text(new_content)
-        files[bindings_resolved]["next_sha256"] = None
+        files[bindings_resolved]["pending_identity"] = None
+        files[bindings_resolved]["pending_sha256"] = None
         try:
             _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
         except Exception as e:
@@ -1194,11 +1209,12 @@ def apply_configuration(
     gestures_updated = []
     gestures_failed = list(gesture_plan_failed)
     if enable_gestures and disable_gestures and gesture_plans:
-        def _on_before_write(resolved, expected_in, next_text):
+        def _on_before_write(resolved, expected_in):
             entry = files.get(resolved)
             if entry is not None:
                 entry["expected_in"] = _identity_to_json(expected_in)
-                entry["next_sha256"] = _sha256_text(next_text)
+                entry["pending_identity"] = None
+                entry["pending_sha256"] = None
                 entry["expected_after"] = None
                 entry["expected_sha256"] = None
                 _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
@@ -1209,12 +1225,20 @@ def apply_configuration(
                 entry["cleanup_backups"].append(bak_path)
                 _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
 
+        def _on_staged(resolved, staged_id, next_text):
+            entry = files.get(resolved)
+            if entry is not None:
+                entry["pending_identity"] = _identity_to_json(staged_id)
+                entry["pending_sha256"] = _sha256_text(next_text)
+                _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+
         def _on_written(resolved, id_after, written_text):
             entry = files.get(resolved)
             if entry is not None:
                 entry["expected_after"] = _identity_to_json(id_after)
                 entry["expected_sha256"] = _sha256_text(written_text)
-                entry["next_sha256"] = None
+                entry["pending_identity"] = None
+                entry["pending_sha256"] = None
                 if entry["path"] not in gest_paths:
                     gest_paths.append(entry["path"])
                 try:
@@ -1233,7 +1257,8 @@ def apply_configuration(
             if resolved == bindings_resolved and bindings_updated:
                 entry["expected_after"] = _identity_to_json(bindings_id_after)
                 entry["expected_sha256"] = _sha256_text(new_content)
-                entry["next_sha256"] = None
+                entry["pending_identity"] = None
+                entry["pending_sha256"] = None
             elif resolved not in prior_resolved:
                 files.pop(resolved, None)
             try:
@@ -1255,6 +1280,7 @@ def apply_configuration(
             planned=gesture_plans,
             on_before_write=_on_before_write,
             on_backup=_on_backup,
+            on_staged=_on_staged,
             on_written=_on_written,
             on_write_failed=_on_write_failed,
         )
@@ -1357,8 +1383,8 @@ def restore_configuration():
             exp_in = _identity_from_json(entry.get("expected_in"))
             if "expected_in" not in entry:
                 exp_in = exp_before
-            next_hash = entry.get("next_sha256")
-            legacy_hashes = entry.get("planned_sha256s") or []
+            pending_id = _identity_from_json(entry.get("pending_identity"))
+            pending_sha256 = entry.get("pending_sha256")
 
             expected_resolved = entry.get("resolved")
             if expected_resolved and str(p.resolve()) != expected_resolved:
@@ -1373,21 +1399,21 @@ def restore_configuration():
                         f"refusing to restore {p}: it changed after OmaGuake modified it")
                 needs_restore = True
             else:
-                # Interrupted before expected_after was flushed for the in-flight
-                # revision: either the file is still at expected_in (untouched
-                # if expected_in == expected_before, or holding the prior step's
-                # revision if expected_in != expected_before), or it already holds
-                # next_sha256 from the in-flight atomic_write.
+                # Incomplete journal (post-write flush failed or interrupted):
+                # require either the exact pre-write identity (`exp_in`) or the
+                # exact staged identity (`pending_identity`) persisted before
+                # os.replace — never accept arbitrary files with matching bytes.
                 if current_expected == exp_in:
                     needs_restore = (exp_in != exp_before)
-                elif current_expected is not None and (
-                    (next_hash and _sha256_text(cur_content) == next_hash)
-                    or (_sha256_text(cur_content) in legacy_hashes)
+                elif (
+                    pending_id is not None
+                    and current_expected == pending_id
+                    and (not pending_sha256 or _sha256_text(cur_content) == pending_sha256)
                 ):
                     needs_restore = True
                 else:
                     raise ConcurrentEditError(
-                        f"refusing to restore {p}: it changed after OmaGuake planned the edit")
+                        f"refusing to restore {p}: live file does not match the staged revision")
 
             if needs_restore:
                 if not entry.get("existed", True):
