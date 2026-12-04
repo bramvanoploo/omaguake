@@ -10,19 +10,32 @@
     width: 1920px;
     height: 1080px;
     overflow: hidden;
-    background-color: #0b0e14;
+    background-color: #121216;
+    background-image:
+      radial-gradient(ellipse 1300px 980px at 72% 52%, #26231d 0%, #17171b 54%, #101014 100%);
     font-family: "Liberation Sans", -apple-system, "Segoe UI", Roboto, sans-serif;
-    color: #f1f5f9;
+    color: #f2efe4;
     position: relative;
   }
 
   /* Ambient background layers */
-  .bg-grid {
-    position: absolute; inset: 0;
-    background-image:
-      linear-gradient(rgba(148, 163, 184, 0.05) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(148, 163, 184, 0.05) 1px, transparent 1px);
-    background-size: 40px 40px;
+  .bg-dots {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(rgba(216, 210, 171, 0.115) 1px, transparent 1px);
+    background-size: 28px 28px;
+    z-index: 0;
+  }
+  .bg-sheen {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      126deg,
+      rgba(216, 210, 171, 0) 16%,
+      rgba(216, 210, 171, 0.055) 43%,
+      rgba(255, 250, 232, 0.03) 48%,
+      rgba(216, 210, 171, 0) 68%
+    );
     z-index: 0;
   }
   .glow {
@@ -32,281 +45,516 @@
     z-index: 0;
   }
   .glow-tl {
-    width: 1100px; height: 1100px;
-    left: -350px; top: -350px;
-    background: radial-gradient(circle, rgba(56, 189, 248, 0.22) 0%, rgba(56, 189, 248, 0) 62%);
+    width: 980px;
+    height: 980px;
+    left: -320px;
+    top: -330px;
+    background: radial-gradient(circle, rgba(216, 210, 171, 0.20) 0%, rgba(200, 161, 100, 0.06) 38%, rgba(216, 210, 171, 0) 66%);
   }
-  .glow-tr {
-    width: 1100px; height: 1100px;
-    right: -300px; top: -250px;
-    background: radial-gradient(circle, rgba(56, 189, 248, 0.10) 0%, rgba(56, 189, 248, 0) 60%);
+  .glow-stage {
+    width: 1240px;
+    height: 1040px;
+    left: 730px;
+    top: 20px;
+    background: radial-gradient(ellipse, rgba(216, 210, 171, 0.26) 0%, rgba(200, 161, 100, 0.11) 42%, rgba(216, 210, 171, 0) 70%);
   }
-  .glow-b {
-    width: 1300px; height: 900px;
-    right: -100px; bottom: -450px;
-    background: radial-gradient(circle, rgba(139, 92, 246, 0.10) 0%, rgba(139, 92, 246, 0) 60%);
+  .glow-steel {
+    width: 920px;
+    height: 780px;
+    right: -220px;
+    top: -210px;
+    background: radial-gradient(circle, rgba(78, 114, 132, 0.22) 0%, rgba(78, 114, 132, 0) 64%);
   }
-
-  /* Left column */
-  .left {
-    position: absolute;
-    left: 85px; top: 44px;
-    width: 700px;
-    z-index: 2;
-  }
-  .pills { display: flex; gap: 14px; }
-  .pill {
-    display: inline-flex; align-items: center;
-    padding: 6px 16px;
-    border-radius: 999px;
-    font-size: 13px; font-weight: 700;
-    letter-spacing: 1.5px;
-  }
-  .pill-cyan {
-    border: 1px solid #38bdf8;
-    color: #38bdf8;
-    background: rgba(56, 189, 248, 0.13);
-  }
-  .pill-gray {
-    border: 1px solid #334155;
-    color: #94a3b8;
-    background: rgba(30, 41, 59, 0.35);
-  }
-  .head-row { display: flex; align-items: center; gap: 24px; margin-top: 36px; }
-  .tile {
-    width: 64px; height: 64px; flex-shrink: 0;
-    border-radius: 16px;
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    background: rgba(56, 189, 248, 0.07);
-    display: grid; place-items: center;
-  }
-  h1 { font-size: 46px; font-weight: 700; color: #f8fafc; letter-spacing: -0.5px; }
-  .subtitle {
-    margin-top: 18px;
-    width: 680px;
-    font-size: 19px;
-    line-height: 1.55;
-    color: #94a3b8;
-  }
-  .cards { margin-top: 32px; display: flex; flex-direction: column; gap: 14px; }
-  .card {
-    display: flex; gap: 16px;
-    padding: 15px 22px 15px 18px;
-    border-radius: 12px;
-    border: 1px solid rgba(56, 189, 248, 0.20);
-    background: rgba(30, 41, 59, 0.30);
-  }
-  .card .cicon {
-    width: 40px; height: 40px; flex-shrink: 0;
-    border-radius: 10px;
-    border: 1px solid rgba(56, 189, 248, 0.30);
-    background: rgba(56, 189, 248, 0.07);
-    display: grid; place-items: center;
-  }
-  .card .ctext { padding-top: 1px; }
-  .card h3 {
-    display: inline;
-    font-size: 19px; font-weight: 700; color: #f1f5f9;
-  }
-  .badge {
-    display: inline-block;
-    margin-left: 12px;
-    padding: 3px 9px;
-    border-radius: 5px;
-    background: rgba(56, 189, 248, 0.15);
-    color: #38bdf8;
-    font-size: 11.5px; font-weight: 700;
-    letter-spacing: 1px;
-    vertical-align: 3px;
-  }
-  .card p {
-    margin-top: 7px;
-    font-size: 14.5px;
-    line-height: 1.5;
-    color: #94a3b8;
-  }
-  .footer {
-    position: absolute;
-    left: 85px; bottom: 46px;
-    font-size: 15px;
-    color: #64748b;
-    z-index: 2;
+  .glow-bl {
+    width: 780px;
+    height: 580px;
+    left: 440px;
+    bottom: -240px;
+    background: radial-gradient(circle, rgba(200, 161, 100, 0.11) 0%, rgba(200, 161, 100, 0) 66%);
   }
 
-  /* Right: mock window with live captures */
-  .window {
+  /* Architectural separator between left editorial column and terminal showcase */
+  .stage-divider {
     position: absolute;
-    left: 805px; top: 55px;
-    width: 1030px; height: 539px;
-    border-radius: 10px;
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    background: rgba(2, 6, 23, 0.60);
-    box-shadow: 0 20px 80px rgba(2, 6, 23, 0.55);
+    left: 778px;
+    top: 52px;
+    width: 1px;
+    height: 976px;
+    background: linear-gradient(
+      180deg,
+      rgba(216, 210, 171, 0) 0%,
+      rgba(216, 210, 171, 0.24) 16%,
+      rgba(216, 210, 171, 0.18) 84%,
+      rgba(216, 210, 171, 0) 100%
+    );
     z-index: 1;
   }
-  .titlebar {
-    height: 35px;
-    display: flex; align-items: center;
-    padding: 0 20px;
-    border-bottom: 1px solid rgba(56, 189, 248, 0.15);
-  }
-  .dot { width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; }
-  .dot-r { background: #ef4444; }
-  .dot-y { background: #f59e0b; }
-  .dot-g { background: #10b981; }
-  .title {
-    margin-left: 16px;
-    font-size: 13px;
-    color: #94a3b8;
-  }
-  .termband {
+
+  /* Left editorial column */
+  .left {
     position: absolute;
-    left: 27px; top: 43px;
-    width: 974px; height: 491px;
-    border-radius: 8px;
+    left: 56px;
+    top: 54px;
+    width: 696px;
+    z-index: 2;
+  }
+
+  .pills {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 15px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: 1.5px;
+  }
+  .pill-gold {
+    border: 1px solid rgba(216, 210, 171, 0.62);
+    color: #e4dec0;
+    background: rgba(216, 210, 171, 0.13);
+  }
+  .pill-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #d8d2ab;
+    box-shadow: 0 0 9px rgba(216, 210, 171, 0.9);
+  }
+  .pill-ver {
+    border: 1px solid rgba(211, 209, 198, 0.26);
+    color: #d6d3c7;
+    background: rgba(36, 36, 41, 0.78);
+    letter-spacing: 1px;
+  }
+
+  .head-row {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    margin-top: 28px;
+  }
+  .brand-tile {
+    width: 72px;
+    height: 72px;
+    flex-shrink: 0;
+    border-radius: 17px;
+    border: 1px solid rgba(216, 210, 171, 0.48);
+    background: linear-gradient(145deg, rgba(52, 50, 45, 0.94) 0%, rgba(25, 25, 29, 0.98) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 250, 232, 0.22),
+      0 12px 30px rgba(0, 0, 0, 0.48),
+      0 0 28px rgba(216, 210, 171, 0.14);
+    display: grid;
+    place-items: center;
+  }
+  h1 {
+    font-size: 60px;
+    font-weight: 700;
+    color: #f8f5eb;
+    letter-spacing: -1.3px;
+    line-height: 1;
+  }
+
+  .subtitle {
+    margin-top: 18px;
+    font-size: 16.4px;
+    line-height: 1.45;
+    letter-spacing: -0.1px;
+    color: #b7b3a6;
+  }
+  .subtitle strong {
+    color: #eae4c8;
+    font-weight: 600;
+  }
+
+  .section-bar {
+    margin-top: 26px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+  .section-bar span {
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 2px;
+    color: #9f9b8d;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .section-bar .rule {
+    flex: 1;
+    height: 1px;
+    background: linear-gradient(90deg, rgba(216, 210, 171, 0.36) 0%, rgba(216, 210, 171, 0.05) 100%);
+  }
+
+  /* 2x3 Bento Grid of Feature Cards */
+  .bento {
+    margin-top: 20px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .card {
+    position: relative;
     overflow: hidden;
+    padding: 20px 20px 18px 20px;
+    border-radius: 14px;
+    border: 1px solid rgba(216, 210, 171, 0.20);
+    background: linear-gradient(158deg, rgba(41, 40, 44, 0.86) 0%, rgba(25, 25, 29, 0.91) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 250, 232, 0.09),
+      0 10px 26px rgba(0, 0, 0, 0.32);
+    display: flex;
+    flex-direction: column;
+    min-height: 204px;
   }
-  .termband img { width: 100%; height: 100%; display: block; }
-  .settingscard {
+  .card::before {
+    content: "";
     position: absolute;
-    /* Matches the fresh capture's aspect (980x1360) so the card is not
-       distorted, and lines up its right edge with the mock window's. */
-    left: 1273px; top: 250px;
-    width: 562px; height: 780px;
-    border-radius: 10px;
+    left: 20px;
+    top: 0;
+    width: 44px;
+    height: 2px;
+    border-radius: 0 0 2px 2px;
+    background: rgba(216, 210, 171, 0.50);
+  }
+  .card-featured {
+    border-color: rgba(216, 210, 171, 0.52);
+    background: linear-gradient(155deg, rgba(54, 51, 42, 0.90) 0%, rgba(28, 27, 30, 0.95) 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(216, 210, 171, 0.28),
+      0 12px 30px rgba(0, 0, 0, 0.38),
+      0 0 28px rgba(216, 210, 171, 0.10);
+  }
+  .card-featured::before {
+    left: 0;
+    width: 100%;
+    height: 2px;
+    border-radius: 0;
+    background: linear-gradient(90deg, #d8d2ab 0%, rgba(216, 210, 171, 0.35) 55%, rgba(216, 210, 171, 0.08) 100%);
+  }
+
+  .card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .cicon {
+    width: 44px;
+    height: 44px;
+    border-radius: 11px;
+    border: 1px solid rgba(216, 210, 171, 0.32);
+    background: rgba(216, 210, 171, 0.09);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .card-featured .cicon {
+    border-color: rgba(216, 210, 171, 0.58);
+    background: rgba(216, 210, 171, 0.18);
+  }
+  .tag-muted {
+    padding: 4px 9px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    background: rgba(216, 210, 171, 0.06);
+    border: 1px solid rgba(216, 210, 171, 0.16);
+    color: #a39f92;
+    white-space: nowrap;
+  }
+  .tag-new {
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    background: rgba(216, 210, 171, 0.22);
+    border: 1px solid rgba(216, 210, 171, 0.60);
+    color: #f2ecd0;
+    white-space: nowrap;
+  }
+  .card h3 {
+    margin-top: 16px;
+    font-size: 18.5px;
+    font-weight: 700;
+    color: #f7f4e9;
+    letter-spacing: -0.25px;
+  }
+  .card p {
+    margin-top: 8px;
+    font-size: 14px;
+    line-height: 1.48;
+    color: #b4b0a5;
+  }
+
+  .footer {
+    position: absolute;
+    left: 56px;
+    bottom: 42px;
+    font-size: 14.5px;
+    color: #8c887c;
+    letter-spacing: 0.2px;
+    z-index: 2;
+  }
+
+  /* Right showcase: staggered floating capture cards at true aspect ratios */
+  /* term_capture.png: 2940x1264 (ratio 2.3260) -> 1040x447 (ratio 2.3266) — hero landscape card */
+  .shot-term {
+    position: absolute;
+    left: 804px;
+    top: 150px;
+    width: 1040px;
+    height: 447px;
+    border-radius: 4px;
     overflow: hidden;
     box-shadow:
-      0 0 55px rgba(56, 189, 248, 0.10),
-      0 0 14px rgba(56, 189, 248, 0.07),
-      0 24px 70px rgba(2, 6, 23, 0.55);
-    z-index: 3;
+      0 0 0 1px rgba(216, 210, 171, 0.18),
+      0 0 64px rgba(216, 210, 171, 0.16),
+      0 28px 80px rgba(0, 0, 0, 0.80);
+    z-index: 2;
   }
-  .settingscard img { width: 100%; height: 100%; display: block; }
+  .shot-term img {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+
+  /* settings_capture.png: 3456x2108 full work-area frame with centered tabbed card
+     at (860,426)-(2596,1628) -> 1736x1202 (ratio 1.4443). Crop to the card at true aspect:
+     686x475 (ratio 1.4442). */
+  .shot-settings {
+    position: absolute;
+    left: 1158px;
+    top: 560px;
+    width: 686px;
+    height: 475px;
+    border-radius: 4px;
+    overflow: hidden;
+    box-shadow:
+      0 0 0 1px rgba(216, 210, 171, 0.28),
+      0 0 72px rgba(216, 210, 171, 0.19),
+      0 34px 96px rgba(0, 0, 0, 0.90),
+      0 10px 28px rgba(0, 0, 0, 0.72);
+    z-index: 4;
+  }
+  .shot-settings img {
+    position: absolute;
+    left: -49.5392%;
+    top: -35.4409%;
+    width: 199.0783%;
+    height: 175.3744%;
+    display: block;
+  }
+
+  /* Editorial floating callout captions in the two diagonal pockets */
+  .shot-caption {
+    position: absolute;
+    z-index: 3;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .cap-top-right {
+    left: 804px;
+    top: 56px;
+    width: 400px;
+  }
+  .cap-bottom-left {
+    left: 804px;
+    top: 736px;
+    width: 320px;
+    align-items: flex-end;
+    text-align: right;
+  }
+  .cap-eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 1.8px;
+    color: #d8d2ab;
+    text-transform: uppercase;
+  }
+  .cap-tick {
+    width: 22px;
+    height: 1px;
+    background: rgba(216, 210, 171, 0.75);
+  }
+  .cap-title {
+    font-size: 18px;
+    font-weight: 700;
+    color: #f2eddc;
+  }
+  .cap-sub {
+    font-size: 14px;
+    line-height: 1.48;
+    color: #a8a497;
+  }
 </style>
 </head>
 <body>
-  <div class="bg-grid"></div>
+  <div class="bg-dots"></div>
+  <div class="bg-sheen"></div>
   <div class="glow glow-tl"></div>
-  <div class="glow glow-tr"></div>
-  <div class="glow glow-b"></div>
+  <div class="glow glow-stage"></div>
+  <div class="glow glow-steel"></div>
+  <div class="glow glow-bl"></div>
+  <div class="stage-divider"></div>
 
   <div class="left">
     <div class="pills">
-      <span class="pill pill-cyan">OMARCHY PLUGIN</span>
-      <span class="pill pill-gray">v{{VERSION}}</span>
+      <span class="pill pill-gold"><span class="pill-dot"></span>OMARCHY PLUGIN</span>
+      <span class="pill pill-ver">v{{VERSION}}</span>
     </div>
+
     <div class="head-row">
-      <div class="tile">
-        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <div class="brand-tile">
+        <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#d8d2ab" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="4 17 10 11 4 5"></polyline>
           <line x1="12" y1="19" x2="20" y2="19"></line>
         </svg>
       </div>
       <h1>OmaGuake</h1>
     </div>
+
     <div class="subtitle">
-      Quake-style drop-down terminal for Omarchy, powered by native QMLTermWidget
-      emulation with persistent tmux sessions.
+      Guake/Yakuake-style drop-down terminal for <strong>Omarchy Linux</strong> (Quickshell + Hyprland) with tabs, tmux sessions and trackpad gestures.
     </div>
-    <div class="cards">
+
+    <div class="section-bar">
+      <span>Terminal &amp; Control Capabilities</span>
+      <div class="rule"></div>
+    </div>
+
+    <div class="bento">
       <div class="card">
-        <div class="cicon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2" y="6" width="20" height="12" rx="2"></rect>
-            <line x1="6" y1="10" x2="6" y2="10"></line>
-            <line x1="10" y1="10" x2="10" y2="10"></line>
-            <line x1="14" y1="10" x2="14" y2="10"></line>
-            <line x1="18" y1="10" x2="18" y2="10"></line>
-            <line x1="7" y1="14" x2="17" y2="14"></line>
-          </svg>
+        <div class="card-top">
+          <div class="cicon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8d2ab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="6" width="20" height="12" rx="2"></rect>
+              <line x1="6" y1="10" x2="6" y2="10"></line>
+              <line x1="10" y1="10" x2="10" y2="10"></line>
+              <line x1="14" y1="10" x2="14" y2="10"></line>
+              <line x1="18" y1="10" x2="18" y2="10"></line>
+              <line x1="7" y1="14" x2="17" y2="14"></line>
+            </svg>
+          </div>
+          <span class="tag-muted">CTRL + SPACE</span>
         </div>
-        <div class="ctext">
-          <h3>Global Shortcut Keybinding</h3><span class="badge">CTRL + SPACE</span>
-          <p>Instant drop-down toggle from anywhere. One-click suggested binding or record any custom shortcut with live conflict detection.</p>
-        </div>
+        <h3>Global Shortcut Keybinding</h3>
+        <p>Instant drop-down toggle from anywhere. One-click suggested binding or record any custom shortcut with live conflict detection.</p>
       </div>
+
       <div class="card">
-        <div class="cicon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="5" y="3" width="14" height="18" rx="3"></rect>
-            <line x1="12" y1="11" x2="12" y2="17"></line>
-            <line x1="5" y1="11" x2="19" y2="11"></line>
-          </svg>
+        <div class="card-top">
+          <div class="cicon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8d2ab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="5" y="3" width="14" height="18" rx="3"></rect>
+              <line x1="12" y1="11" x2="12" y2="17"></line>
+              <line x1="5" y1="11" x2="19" y2="11"></line>
+            </svg>
+          </div>
+          <span class="tag-muted">3 &amp; 4 FINGERS</span>
         </div>
-        <div class="ctext">
-          <h3>Touchpad Gestures</h3><span class="badge">3 &amp; 4 FINGERS</span>
-          <p>Natural Mac-style trackpad navigation. Swipe down to summon the terminal and swipe up to smoothly slide it away.</p>
-        </div>
+        <h3>Touchpad Gestures</h3>
+        <p>Natural Mac-style trackpad navigation. Swipe down to summon the terminal and swipe up to smoothly slide it away.</p>
       </div>
+
       <div class="card">
-        <div class="cicon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"></path>
-            <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"></path>
-          </svg>
+        <div class="card-top">
+          <div class="cicon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8d2ab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"></path>
+              <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"></path>
+            </svg>
+          </div>
+          <span class="tag-muted">AUTO-DISMISS</span>
         </div>
-        <div class="ctext">
-          <h3>Hide on Focus Loss</h3><span class="badge">AUTO-DISMISS</span>
-          <p>Clicking outside the overlay or refocusing other windows immediately and gracefully hides the terminal.</p>
-        </div>
+        <h3>Hide on Focus Loss</h3>
+        <p>Clicking outside the overlay or refocusing other windows immediately and gracefully hides the terminal.</p>
       </div>
-      <div class="card">
-        <div class="cicon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="7" width="18" height="13" rx="2"></rect>
-            <path d="M3 7l2.5-3h5L8 7"></path>
-            <path d="M10 7l2.5-3h5L15 7"></path>
-          </svg>
+
+      <div class="card card-featured">
+        <div class="card-top">
+          <div class="cicon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8d2ab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="7" width="18" height="13" rx="2"></rect>
+              <path d="M3 7l2.5-3h5L8 7"></path>
+              <path d="M10 7l2.5-3h5L15 7"></path>
+            </svg>
+          </div>
+          <span class="tag-new">TMUX BACKED</span>
         </div>
-        <div class="ctext">
-          <h3>Multi-Tab Terminal Sessions</h3><span class="badge">GUAKE &amp; YAKUAKE</span>
-          <p>Tabs show the current directory and last command, and survive shell restarts via tmux. Place the tab bar at the bottom or top.</p>
-        </div>
+        <h3>Multi-Tab Terminal Sessions</h3>
+        <p>Tabs show the current directory and last command, and survive shell restarts via tmux. Place the tab bar at the bottom or top.</p>
       </div>
+
       <div class="card">
-        <div class="cicon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="4" y1="7" x2="20" y2="7"></line>
-            <circle cx="9" cy="7" r="2.2" fill="#0b1220"></circle>
-            <line x1="4" y1="12" x2="20" y2="12"></line>
-            <circle cx="15" cy="12" r="2.2" fill="#0b1220"></circle>
-            <line x1="4" y1="17" x2="20" y2="17"></line>
-            <circle cx="7" cy="17" r="2.2" fill="#0b1220"></circle>
-          </svg>
+        <div class="card-top">
+          <div class="cicon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8d2ab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="4" y1="7" x2="20" y2="7"></line>
+              <circle cx="9" cy="7" r="2.2" fill="#212024"></circle>
+              <line x1="4" y1="12" x2="20" y2="12"></line>
+              <circle cx="15" cy="12" r="2.2" fill="#212024"></circle>
+              <line x1="4" y1="17" x2="20" y2="17"></line>
+              <circle cx="7" cy="17" r="2.2" fill="#212024"></circle>
+            </svg>
+          </div>
+          <span class="tag-muted">CTRL+SHIFT +/-</span>
         </div>
-        <div class="ctext">
-          <h3>Size, Alignment &amp; Opacity</h3><span class="badge">CTRL++ / CTRL+-</span>
-          <p>Configure panel height, width and left / center / right alignment, background-only translucency with desktop blur, and 5-step scroll speed.</p>
-        </div>
+        <h3>Size, Alignment &amp; Opacity</h3>
+        <p>Configure panel height, width and left / center / right alignment, background-only translucency with desktop blur, and 5-step scroll speed.</p>
       </div>
+
       <div class="card">
-        <div class="cicon">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="9"></circle>
-            <line x1="3" y1="12" x2="21" y2="12"></line>
-            <path d="M12 3c2.5 2.4 4 5.5 4 9s-1.5 6.6-4 9c-2.5-2.4-4-5.5-4-9s1.5-6.6 4-9z"></path>
-          </svg>
+        <div class="card-top">
+          <div class="cicon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#d8d2ab" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"></circle>
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <path d="M12 3c2.5 2.4 4 5.5 4 9s-1.5 6.6-4 9c-2.5-2.4-4-5.5-4-9s1.5-6.6 4-9z"></path>
+            </svg>
+          </div>
+          <span class="tag-muted">16 LANGUAGES</span>
         </div>
-        <div class="ctext">
-          <h3>Multilingual Interface</h3><span class="badge">16 LANGUAGES</span>
-          <p>Follows your system locale by default with an English fallback, or pick a language manually in the settings panel.</p>
-        </div>
+        <h3>Multilingual Interface</h3>
+        <p>Follows your system locale by default with an English fallback, or pick a language manually in the settings panel.</p>
       </div>
     </div>
   </div>
 
   <div class="footer">MIT License&nbsp;&nbsp;&bull;&nbsp;&nbsp;Built for Omarchy Linux with Quickshell &amp; Hyprland</div>
 
-  <div class="window">
-    <div class="titlebar">
-      <span class="dot dot-r"></span>
-      <span class="dot dot-y"></span>
-      <span class="dot dot-g"></span>
-      <span class="title">OmaGuake Drop-down Terminal — fastfetch</span>
-    </div>
-    <div class="termband"><img src="term_capture.png" alt=""></div>
+  <!-- Live panel captures (true aspect ratios preserved) -->
+  <div class="shot-term">
+    <img src="term_capture.png" alt="OmaGuake drop-down terminal">
   </div>
 
-  <div class="settingscard"><img src="settings_capture.png" alt=""></div>
+  <div class="shot-caption cap-top-right">
+    <span class="cap-eyebrow"><span class="cap-tick"></span>01</span>
+    <span class="cap-title">Drop-down terminal</span>
+    <span class="cap-sub">tmux tabs &amp; fastfetch</span>
+  </div>
+
+  <div class="shot-settings">
+    <img src="settings_capture.png" alt="OmaGuake settings panel">
+  </div>
+
+  <div class="shot-caption cap-bottom-left">
+    <span class="cap-eyebrow">02<span class="cap-tick"></span></span>
+    <span class="cap-title">Tabbed settings</span>
+    <span class="cap-sub">panel sizing, input,<br>general &amp; about</span>
+  </div>
 </body>
 </html>
