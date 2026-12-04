@@ -200,7 +200,10 @@ var translations = {
     "modal_apply_close": "Close",
     "tip_apply_retry": "Retry applying the configuration and reloading Hyprland",
     "tip_apply_restore": "Restore modified Hyprland configuration files to their state before this update",
-    "apply_tool_failed": "The keybinding tool failed or returned an invalid response."
+    "apply_tool_failed": "The keybinding tool failed or returned an invalid response.",
+    "modal_apply_mismatch_title": "Configuration Changed Externally",
+    "modal_apply_discard_recovery": "Keep Current Files (Discard Recovery)",
+    "tip_apply_discard_recovery": "Keep the files currently on disk and discard the pending recovery record"
   },
   "nl": {
     "install_done": "OmaGuake is gereed — qmltermwidget geïnstalleerd",
@@ -344,7 +347,10 @@ var translations = {
     "modal_apply_close": "Sluiten",
     "tip_apply_retry": "Configuratie opnieuw toepassen en Hyprland herladen",
     "tip_apply_restore": "Gewijzigde Hyprland-configuratiebestanden herstellen naar de staat vóór deze update",
-    "apply_tool_failed": "Het sneltoetshulpmiddel is mislukt of gaf een ongeldig antwoord."
+    "apply_tool_failed": "Het sneltoetshulpmiddel is mislukt of gaf een ongeldig antwoord.",
+    "modal_apply_mismatch_title": "Configuratie extern gewijzigd",
+    "modal_apply_discard_recovery": "Huidige bestanden behouden (herstel negeren)",
+    "tip_apply_discard_recovery": "Behoud de huidige bestanden op schijf en verwijder het openstaande herstelrecord"
   },
   "es": {
     "install_done": "OmaGuake está listo — qmltermwidget instalado",
@@ -488,7 +494,10 @@ var translations = {
     "modal_apply_close": "Cerrar",
     "tip_apply_retry": "Reintentar aplicar la configuración y recargar Hyprland",
     "tip_apply_restore": "Restaurar los archivos de configuración de Hyprland modificados a su estado anterior",
-    "apply_tool_failed": "La herramienta de atajos falló o devolvió una respuesta no válida."
+    "apply_tool_failed": "La herramienta de atajos falló o devolvió una respuesta no válida.",
+    "modal_apply_mismatch_title": "Configuración modificada externamente",
+    "modal_apply_discard_recovery": "Mantener archivos actuales (descartar recuperación)",
+    "tip_apply_discard_recovery": "Mantener los archivos actuales en el disco y descartar el registro de recuperación pendiente"
   },
   "fr": {
     "install_done": "OmaGuake est prêt — qmltermwidget installé",
@@ -632,7 +641,10 @@ var translations = {
     "modal_apply_close": "Fermer",
     "tip_apply_retry": "Réessayer d'appliquer la configuration et de recharger Hyprland",
     "tip_apply_restore": "Restaurer les fichiers de configuration Hyprland modifiés à leur état antérieur",
-    "apply_tool_failed": "L'outil de raccourcis a échoué ou a renvoyé une réponse invalide."
+    "apply_tool_failed": "L'outil de raccourcis a échoué ou a renvoyé une réponse invalide.",
+    "modal_apply_mismatch_title": "Configuration modifiée en externe",
+    "modal_apply_discard_recovery": "Conserver les fichiers actuels (ignorer la récupération)",
+    "tip_apply_discard_recovery": "Conserver les fichiers actuellement sur le disque et supprimer l'enregistrement de récupération"
   },
   "de": {
     "install_done": "OmaGuake ist bereit — qmltermwidget installiert",
@@ -776,7 +788,10 @@ var translations = {
     "modal_apply_close": "Schließen",
     "tip_apply_retry": "Konfiguration erneut anwenden und Hyprland neu laden",
     "tip_apply_restore": "Geänderte Hyprland-Konfigurationsdateien in den Zustand vor diesem Update zurückversetzen",
-    "apply_tool_failed": "Das Tastenkürzel-Werkzeug ist fehlgeschlagen oder hat eine ungültige Antwort geliefert."
+    "apply_tool_failed": "Das Tastenkürzel-Werkzeug ist fehlgeschlagen oder hat eine ungültige Antwort geliefert.",
+    "modal_apply_mismatch_title": "Konfiguration extern geändert",
+    "modal_apply_discard_recovery": "Aktuelle Dateien behalten (Wiederherstellung verwerfen)",
+    "tip_apply_discard_recovery": "Die aktuellen Dateien auf der Festplatte behalten und den ausstehenden Wiederherstellungseintrag verwerfen"
   },
   "it": {
     "install_done": "OmaGuake è pronto — qmltermwidget installato",
@@ -920,7 +935,10 @@ var translations = {
     "modal_apply_close": "Chiudi",
     "tip_apply_retry": "Riprova ad applicare la configurazione e a ricaricare Hyprland",
     "tip_apply_restore": "Ripristina i file di configurazione di Hyprland modificati allo stato precedente",
-    "apply_tool_failed": "Lo strumento delle scorciatoie non è riuscito o ha restituito una risposta non valida."
+    "apply_tool_failed": "Lo strumento delle scorciatoie non è riuscito o ha restituito una risposta non valida.",
+    "modal_apply_mismatch_title": "Configurazione modificata esternamente",
+    "modal_apply_discard_recovery": "Mantieni i file attuali (scarta ripristino)",
+    "tip_apply_discard_recovery": "Mantieni i file attualmente su disco e rimuovi il record di ripristino in sospeso"
   },
   "pt": {
     "install_done": "OmaGuake está pronto — qmltermwidget instalado",
@@ -1064,7 +1082,10 @@ var translations = {
     "modal_apply_close": "Fechar",
     "tip_apply_retry": "Tentar aplicar a configuração e recarregar o Hyprland novamente",
     "tip_apply_restore": "Restaurar os arquivos de configuração do Hyprland modificados para o estado anterior",
-    "apply_tool_failed": "A ferramenta de atalhos falhou ou retornou uma resposta inválida."
+    "apply_tool_failed": "A ferramenta de atalhos falhou ou retornou uma resposta inválida.",
+    "modal_apply_mismatch_title": "Configuração alterada externamente",
+    "modal_apply_discard_recovery": "Manter arquivos atuais (descartar recuperação)",
+    "tip_apply_discard_recovery": "Manter os arquivos atualmente no disco e descartar o registro de recuperação pendente"
   },
   "no": {
     "install_done": "OmaGuake er klar — qmltermwidget installert",
@@ -1208,7 +1229,10 @@ var translations = {
     "modal_apply_close": "Lukk",
     "tip_apply_retry": "Prøv å bruke konfigurasjonen og laste inn Hyprland på nytt",
     "tip_apply_restore": "Gjenopprett endrede Hyprland-konfigurasjonsfiler til tilstanden før denne oppdateringen",
-    "apply_tool_failed": "Hurtigtastverktøyet feilet eller ga et ugyldig svar."
+    "apply_tool_failed": "Hurtigtastverktøyet feilet eller ga et ugyldig svar.",
+    "modal_apply_mismatch_title": "Konfigurasjonen ble endret eksternt",
+    "modal_apply_discard_recovery": "Behold gjeldende filer (forkast gjenoppretting)",
+    "tip_apply_discard_recovery": "Behold filene på disken og forkast den ventende gjenopprettingsposten"
   },
   "sv": {
     "install_done": "OmaGuake är redo — qmltermwidget har installerats",
@@ -1352,7 +1376,10 @@ var translations = {
     "modal_apply_close": "Stäng",
     "tip_apply_retry": "Försök tillämpa konfigurationen och ladda om Hyprland igen",
     "tip_apply_restore": "Återställ ändrade Hyprland-konfigurationsfiler till tillståndet före denna uppdatering",
-    "apply_tool_failed": "Genvägsverktyget misslyckades eller returnerade ett ogiltigt svar."
+    "apply_tool_failed": "Genvägsverktyget misslyckades eller returnerade ett ogiltigt svar.",
+    "modal_apply_mismatch_title": "Konfigurationen ändrades externt",
+    "modal_apply_discard_recovery": "Behåll nuvarande filer (kassera återställning)",
+    "tip_apply_discard_recovery": "Behåll filerna på disken och kassera den väntande återställningsposten"
   },
   "fi": {
     "install_done": "OmaGuake on valmis — qmltermwidget asennettu",
@@ -1496,7 +1523,10 @@ var translations = {
     "modal_apply_close": "Sulje",
     "tip_apply_retry": "Yritä määritysten käyttöönottoa ja Hyprlandin uudelleenlatausta uudelleen",
     "tip_apply_restore": "Palauta muokatut Hyprland-määritystiedostot tilaan ennen tätä päivitystä",
-    "apply_tool_failed": "Pikanäppäintyökalu epäonnistui tai palautti virheellisen vastauksen."
+    "apply_tool_failed": "Pikanäppäintyökalu epäonnistui tai palautti virheellisen vastauksen.",
+    "modal_apply_mismatch_title": "Määrityksiä muokattiin ulkoisesti",
+    "modal_apply_discard_recovery": "Säilytä nykyiset tiedostot (hylkää palautus)",
+    "tip_apply_discard_recovery": "Säilytä levyllä olevat tiedostot ja poista odottava palautustietue"
   },
   "ru": {
     "install_done": "OmaGuake готов — qmltermwidget установлен",
@@ -1640,7 +1670,10 @@ var translations = {
     "modal_apply_close": "Закрыть",
     "tip_apply_retry": "Повторно применить конфигурацию и перезагрузить Hyprland",
     "tip_apply_restore": "Восстановить изменённые файлы конфигурации Hyprland в состояние до этого обновления",
-    "apply_tool_failed": "Инструмент настройки сочетаний завершился с ошибкой или вернул некорректный ответ."
+    "apply_tool_failed": "Инструмент настройки сочетаний завершился с ошибкой или вернул некорректный ответ.",
+    "modal_apply_mismatch_title": "Конфигурация изменена извне",
+    "modal_apply_discard_recovery": "Оставить текущие файлы (сбросить восстановление)",
+    "tip_apply_discard_recovery": "Сохранить текущие файлы на диске и удалить отложенную запись восстановления"
   },
   "hr": {
     "install_done": "OmaGuake je spreman — qmltermwidget instaliran",
@@ -1784,7 +1817,10 @@ var translations = {
     "modal_apply_close": "Zatvori",
     "tip_apply_retry": "Ponovno primijeni konfiguraciju i učitaj Hyprland",
     "tip_apply_restore": "Vrati izmijenjene Hyprland konfiguracijske datoteke u stanje prije ovog ažuriranja",
-    "apply_tool_failed": "Alat za prečace nije uspio ili je vratio neispravan odgovor."
+    "apply_tool_failed": "Alat za prečace nije uspio ili je vratio neispravan odgovor.",
+    "modal_apply_mismatch_title": "Konfiguracija je izmijenjena izvana",
+    "modal_apply_discard_recovery": "Zadrži trenutne datoteke (odbaci oporavak)",
+    "tip_apply_discard_recovery": "Zadrži datoteke na disku i odbaci zapis za oporavak na čekanju"
   },
   "zh": {
     "install_done": "OmaGuake 已就绪 — qmltermwidget 已安装",
@@ -1928,7 +1964,10 @@ var translations = {
     "modal_apply_close": "关闭",
     "tip_apply_retry": "重试应用配置并重新加载 Hyprland",
     "tip_apply_restore": "将已修改的 Hyprland 配置文件恢复到此次更新前的状态",
-    "apply_tool_failed": "快捷键配置工具执行失败或返回了无效响应。"
+    "apply_tool_failed": "快捷键配置工具执行失败或返回了无效响应。",
+    "modal_apply_mismatch_title": "配置已被外部修改",
+    "modal_apply_discard_recovery": "保留当前文件（放弃恢复）",
+    "tip_apply_discard_recovery": "保留磁盘上的当前文件并丢弃待处理的恢复记录"
   },
   "ja": {
     "install_done": "OmaGuake の準備ができました — qmltermwidget をインストールしました",
@@ -2072,7 +2111,10 @@ var translations = {
     "modal_apply_close": "閉じる",
     "tip_apply_retry": "設定の適用と Hyprland のリロードを再試行します",
     "tip_apply_restore": "変更された Hyprland 設定ファイルをこの更新前の状態に戻します",
-    "apply_tool_failed": "キーバインドツールが失敗したか、無効な応答を返しました。"
+    "apply_tool_failed": "キーバインドツールが失敗したか、無効な応答を返しました。",
+    "modal_apply_mismatch_title": "設定が外部で変更されました",
+    "modal_apply_discard_recovery": "現在のファイルを保持（復元を破棄）",
+    "tip_apply_discard_recovery": "ディスク上の現在のファイルを保持し、保留中の復元記録を破棄します"
   },
   "ar": {
     "install_done": "OmaGuake جاهز — تم تثبيت qmltermwidget",
@@ -2216,6 +2258,9 @@ var translations = {
     "modal_apply_close": "إغلاق",
     "tip_apply_retry": "إعادة محاولة تطبيق الإعدادات وإعادة تحميل Hyprland",
     "tip_apply_restore": "استعادة ملفات إعدادات Hyprland المعدلة إلى حالتها قبل هذا التحديث",
-    "apply_tool_failed": "فشلت أداة اختصارات المفاتيح أو أعادت استجابة غير صالحة."
+    "apply_tool_failed": "فشلت أداة اختصارات المفاتيح أو أعادت استجابة غير صالحة.",
+    "modal_apply_mismatch_title": "تم تعديل الإعدادات خارجياً",
+    "modal_apply_discard_recovery": "الاحتفاظ بالملفات الحالية (تجاهل الاستعادة)",
+    "tip_apply_discard_recovery": "الاحتفاظ بالملفات الموجودة حالياً على القرص وتجاهل سجل الاستعادة المعلق"
   }
 };

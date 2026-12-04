@@ -511,10 +511,82 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertTrue(res["can_restore"])
         self.assertIn("socket error", res["reload_error"])
 
-        # Retry succeeds when reload works and clears the restore manifest.
+        # Fix hyprctl and retry succeeds when reload works and clears the restore manifest.
         res2 = cc.apply_configuration("CTRL + SPACE", False, retry=True)
         self.assertTrue(res2["success"], res2)
         self.assertFalse(self.restore_file.exists())
+
+    def test_retry_refuses_intervening_user_edit_and_keeps_original_journal_intact(self):
+        # Finding: Retry must never take ownership of an intervening user edit
+        # while retaining Attempt 1's rollback contents. On a mismatch, the
+        # original journal stays intact and requires an explicit recovery decision.
+        with mock.patch.object(
+            cc.subprocess,
+            "run",
+            side_effect=subprocess.CalledProcessError(1, ["hyprctl", "reload"], stderr="down"),
+        ):
+            res = cc.apply_configuration("CTRL + SPACE", False)
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        journal_before_retry = self.restore_file.read_text()
+
+        # User edits bindings.lua manually after Attempt 1 failed.
+        user_edit = self.content() + "-- user custom edit\n"
+        self.lua.write_text(user_edit)
+
+        # Retry (even with reload now working) must refuse and keep the original journal intact.
+        res_retry = cc.apply_configuration("CTRL + SPACE", False, retry=True)
+        self.assertFalse(res_retry["success"])
+        self.assertTrue(res_retry["partial"])
+        self.assertTrue(res_retry["journal_mismatch"])
+        self.assertTrue(res_retry["can_discard_recovery"])
+        self.assertEqual(self.lua.read_text(), user_edit)
+        self.assertEqual(self.restore_file.read_text(), journal_before_retry)
+
+        # Restore also refuses to overwrite the user's intervening edit.
+        r_res = cc.restore_configuration()
+        self.assertFalse(r_res["success"])
+        self.assertTrue(r_res["journal_mismatch"])
+        self.assertTrue(r_res["can_discard_recovery"])
+        self.assertEqual(self.lua.read_text(), user_edit)
+
+        # Explicit discard-recovery clears the journal while keeping user_edit.
+        d_res = cc.discard_recovery()
+        self.assertTrue(d_res["success"], d_res)
+        self.assertFalse(self.restore_file.exists())
+        self.assertEqual(self.lua.read_text(), user_edit)
+
+        # After explicit discard, a fresh apply works and preserves user_edit outside the block.
+        res_fresh = cc.apply_configuration("CTRL + SPACE", False)
+        self.assertTrue(res_fresh["success"], res_fresh)
+        self.assertIn("-- user custom edit", self.content())
+
+    def test_apply_refuses_when_other_journaled_file_changed_externally(self):
+        cfg_ok = pathlib.Path(self.tmp.name) / "a_ok.lua"
+        cfg_fail = pathlib.Path(self.tmp.name) / "z_fail.lua"
+        cfg_ok.write_text('hl.gesture({ fingers = 3, direction = "down" })\n')
+        cfg_fail.write_text('hl.gesture({ fingers = 3, direction = "up" })\n')
+        real_atomic_write = cc.atomic_write
+
+        def fail_second(path, content, expected=cc._NO_EXPECTED):
+            if pathlib.Path(path) == cfg_fail:
+                raise PermissionError("denied")
+            return real_atomic_write(path, content, expected)
+
+        with mock.patch.object(cc, "atomic_write", fail_second):
+            res = cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+        self.assertFalse(res["success"])
+        journal_before = self.restore_file.read_text()
+
+        # User edits a_ok.lua manually, then attempts a different apply (retry=False).
+        user_a = '-- user rewrote a_ok\nhl.gesture({ fingers = 4, direction = "down" })\n'
+        cfg_ok.write_text(user_a)
+        res2 = cc.apply_configuration("F12", False)
+        self.assertFalse(res2["success"])
+        self.assertTrue(res2["journal_mismatch"])
+        self.assertTrue(res2["can_restore"])  # bindings.lua still matches journal
+        self.assertEqual(self.restore_file.read_text(), journal_before)
+        self.assertEqual(cfg_ok.read_text(), user_a)
 
     def test_restore_refuses_if_file_edited_after_partial_failure(self):
         orig_lua = self.content()

@@ -362,5 +362,62 @@ Item {
 
             so.destroy()
         }
+
+        function test_journalMismatchDisablesRetryAndOffersExplicitDiscardRecovery() {
+            let so = createSettingsOverlay(root)
+            so.width = 800
+            so.height = 500
+            let cm = createTemporaryObject(configManagerComponent, root)
+            verify(!!cm, "ConfigManager exists")
+            cm.loadSettings('{"keybinding": "F12", "gesturesEnabled": false, "gestureFingers": 3}')
+            so.configManager = cm
+            so.open = true
+            tryCompare(so, "visible", true)
+            so.loadCurrentSettings()
+
+            let applyProc = findChild(so, "applyProc")
+            let applyOut = findChild(so, "applyProcStdout")
+            let discardProc = findChild(so, "discardProc")
+            let discardOut = findChild(so, "discardProcStdout")
+            let retryBtn = findChild(so, "applyRetryBtn")
+            let discardBtn = findChild(so, "applyDiscardBtn")
+            verify(!!applyProc && !!applyOut && !!discardProc && !!discardOut && !!retryBtn && !!discardBtn)
+
+            so.applyKeybindingDirectly("CTRL + SPACE", false)
+            let beforeCmd = applyProc.command
+            applyOut.simulate(JSON.stringify({
+                success: false,
+                partial: true,
+                journal_mismatch: true,
+                can_restore: false,
+                can_discard_recovery: true,
+                error: "Configuration changed outside OmaGuake"
+            }))
+
+            compare(so.currentKeybinding, "F12")
+            compare(cm.keybinding, "F12")
+            compare(so.applyResultDialogOpen, true)
+            compare(so.applyResultCanRetry, false)
+            compare(so.applyResultCanRestore, false)
+            compare(so.applyResultCanDiscard, true)
+            compare(retryBtn.visible, false)
+            compare(discardBtn.visible, true)
+
+            // Blind retry must be blocked while journal mismatch is unresolved.
+            applyProc.command = ["sentinel"]
+            so.retryLastApply()
+            compare(applyProc.command[0], "sentinel")
+
+            // Explicit discard-recovery clears recovery and closes the dialog without saving unapplied settings.
+            so.discardPendingRecovery()
+            compare(discardProc.command[1], "discard-recovery")
+            discardOut.simulate(JSON.stringify({ success: true }))
+            compare(so.applyResultDialogOpen, false)
+            compare(so.hasPendingRestore, false)
+            compare(so.applyResultCanDiscard, false)
+            compare(cm.keybinding, "F12")
+
+            so.destroy()
+        }
     }
 }

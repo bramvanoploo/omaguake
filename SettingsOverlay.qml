@@ -81,7 +81,9 @@ PanelWindow {
   property bool hasPendingRestore: false
   property bool applyResultDialogOpen: false
   property bool applyResultPartial: false
+  property bool applyResultCanRetry: true
   property bool applyResultCanRestore: false
+  property bool applyResultCanDiscard: false
   property string applyResultTitle: ""
   property string applyResultMessage: ""
 
@@ -277,6 +279,9 @@ PanelWindow {
   }
 
   function formatApplyFailure(res) {
+    if (res.journal_mismatch === true) {
+      return res.error || root.tr("apply_tool_failed")
+    }
     var lines = []
     if (res.bindings_updated === true) {
       lines.push(root.tr("modal_apply_partial_bindings_ok"))
@@ -296,8 +301,8 @@ PanelWindow {
       }
       lines.push(root.tr("modal_apply_partial_gestures_fail", { details: failParts.join("; ") }))
     }
-    if (res.reload_ok === false) {
-      lines.push(root.tr("modal_apply_partial_reload_fail", { error: res.reload_error || res.error || "reload failed" }))
+    if (res.reload_ok === false && res.reload_error) {
+      lines.push(root.tr("modal_apply_partial_reload_fail", { error: res.reload_error }))
     }
     if (lines.length === 0) {
       return res.error || root.tr("apply_tool_failed")
@@ -359,7 +364,7 @@ PanelWindow {
   }
 
   function retryLastApply() {
-    if (!configManager || root.isApplying || !root.lastApplyParams) return
+    if (!configManager || root.isApplying || !root.lastApplyParams || !root.applyResultCanRetry) return
     root.applyResultDialogOpen = false
     root.currentKeybinding = root.lastApplyParams.chord
     root.gesturesEnabled = root.lastApplyParams.gesturesEnabled
@@ -372,6 +377,13 @@ PanelWindow {
     root.isApplying = true
     restoreProc.command = [configManager.conflictCheckerScript, "restore"]
     restoreProc.running = true
+  }
+
+  function discardPendingRecovery() {
+    if (!configManager || root.isApplying) return
+    root.isApplying = true
+    discardProc.command = [configManager.conflictCheckerScript, "discard-recovery"]
+    discardProc.running = true
   }
 
   function saveToConfig() {
@@ -711,20 +723,44 @@ PanelWindow {
               var res = {}
               try { res = JSON.parse(String(text || "")) } catch(e) {}
               if (res.success === true) {
+                root.hasPendingRestore = false
                 root.applyResultDialogOpen = false
                 root.applyResultCanRestore = false
+                root.applyResultCanDiscard = false
+                root.applyResultCanRetry = true
                 root.lastApplyParams = null
                 root.saveToConfig()
                 root.refreshStatus()
                 return
               }
               if (res.partial === true) {
+                if (res.journal_mismatch === true) {
+                  // A file in the pending recovery journal changed outside
+                  // OmaGuake: keep the original journal intact, roll back UI
+                  // display, block blind retry, and require an explicit
+                  // recovery decision (discard recovery or restore matching).
+                  root.currentKeybinding = root.prevKeybinding
+                  root.gesturesEnabled = root.prevGesturesEnabled
+                  root.gestureFingers = root.prevGestureFingers
+                  root.hasPendingRestore = true
+                  root.applyResultPartial = true
+                  root.applyResultCanRetry = false
+                  root.applyResultCanRestore = res.can_restore === true
+                  root.applyResultCanDiscard = res.can_discard_recovery !== false
+                  root.applyResultTitle = root.tr("modal_apply_mismatch_title")
+                  root.applyResultMessage = root.formatApplyFailure(res)
+                  root.applyResultDialogOpen = true
+                  root.refreshStatus()
+                  return
+                }
                 // Disk state changed partially (e.g. bindings.lua updated,
                 // gesture rewrite partial/failed, or hyprctl reload failed):
                 // never persist success in settings.json; surface the partial
                 // result and let the user retry or restore.
                 root.applyResultPartial = true
+                root.applyResultCanRetry = !!root.lastApplyParams
                 root.applyResultCanRestore = res.can_restore === true
+                root.applyResultCanDiscard = false
                 root.applyResultTitle = root.tr("modal_apply_partial_title")
                 root.applyResultMessage = root.formatApplyFailure(res)
                 root.applyResultDialogOpen = true
@@ -746,7 +782,9 @@ PanelWindow {
                 root.gestureConflictDialogOpen = true
               } else {
                 root.applyResultPartial = false
-                root.applyResultCanRestore = false
+                root.applyResultCanRetry = !!root.lastApplyParams
+                root.applyResultCanRestore = root.hasPendingRestore
+                root.applyResultCanDiscard = false
                 root.applyResultTitle = root.tr("modal_apply_error_title")
                 root.applyResultMessage = res.error || root.tr("apply_tool_failed")
                 root.applyResultDialogOpen = true
@@ -769,21 +807,62 @@ PanelWindow {
                 root.currentKeybinding = root.prevKeybinding
                 root.gesturesEnabled = root.prevGesturesEnabled
                 root.gestureFingers = root.prevGestureFingers
+                root.hasPendingRestore = false
                 root.applyResultDialogOpen = false
                 root.applyResultCanRestore = false
+                root.applyResultCanDiscard = false
+                root.applyResultCanRetry = true
+                root.lastApplyParams = null
+                root.refreshStatus()
+              } else {
+                root.applyResultTitle = res.journal_mismatch === true
+                  ? root.tr("modal_apply_mismatch_title")
+                  : root.tr("modal_apply_error_title")
+                root.applyResultMessage = res.error || root.tr("apply_tool_failed")
+                if (res.journal_mismatch === true) {
+                  root.applyResultCanRetry = false
+                  root.applyResultCanRestore = res.can_restore === true
+                  root.applyResultCanDiscard = res.can_discard_recovery !== false
+                }
+                if (res.files_restored === true) {
+                  root.currentKeybinding = root.prevKeybinding
+                  root.gesturesEnabled = root.prevGesturesEnabled
+                  root.gestureFingers = root.prevGestureFingers
+                  root.hasPendingRestore = false
+                  root.applyResultCanRestore = false
+                  root.applyResultCanDiscard = false
+                }
+                root.applyResultDialogOpen = true
+                root.refreshStatus()
+              }
+            }
+          }
+        }
+
+        Process {
+          id: discardProc
+          objectName: "discardProc"
+          stdout: StdioCollector {
+            objectName: "discardProcStdout"
+            onStreamFinished: {
+              root.isApplying = false
+              var res = {}
+              try { res = JSON.parse(String(text || "")) } catch(e) {}
+              if (res.success === true) {
+                root.currentKeybinding = root.prevKeybinding
+                root.gesturesEnabled = root.prevGesturesEnabled
+                root.gestureFingers = root.prevGestureFingers
+                root.hasPendingRestore = false
+                root.applyResultDialogOpen = false
+                root.applyResultCanRestore = false
+                root.applyResultCanDiscard = false
+                root.applyResultCanRetry = false
                 root.lastApplyParams = null
                 root.refreshStatus()
               } else {
                 root.applyResultTitle = root.tr("modal_apply_error_title")
                 root.applyResultMessage = res.error || root.tr("apply_tool_failed")
-                if (res.files_restored === true) {
-                  root.currentKeybinding = root.prevKeybinding
-                  root.gesturesEnabled = root.prevGesturesEnabled
-                  root.gestureFingers = root.prevGestureFingers
-                  root.applyResultCanRestore = false
-                }
                 root.applyResultDialogOpen = true
-                root.refreshStatus()
               }
             }
           }
@@ -2204,11 +2283,11 @@ PanelWindow {
           root.refreshStatus()
         }
 
-        // Option 1: Retry apply / Hyprland reload
+        // Option 1: Retry apply / Hyprland reload (blocked when journal mismatched)
         Button {
           objectName: "applyRetryBtn"
           focusable: true
-          visible: !!root.lastApplyParams
+          visible: root.applyResultCanRetry && !!root.lastApplyParams
           enabled: !root.isApplying
           width: parent.width
           text: root.tr("modal_apply_retry")
@@ -2227,6 +2306,18 @@ PanelWindow {
           text: root.tr("modal_apply_restore")
           tooltipText: root.tr("tip_apply_restore")
           onClicked: root.restorePendingConfig()
+        }
+
+        // Option 3: Explicit recovery decision to discard journal and keep disk files
+        Button {
+          objectName: "applyDiscardBtn"
+          focusable: true
+          visible: root.applyResultCanDiscard
+          enabled: !root.isApplying
+          width: parent.width
+          text: root.tr("modal_apply_discard_recovery")
+          tooltipText: root.tr("tip_apply_discard_recovery")
+          onClicked: root.discardPendingRecovery()
         }
       }
 

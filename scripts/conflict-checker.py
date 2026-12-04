@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import base64
+import copy
 import hashlib
 import sys
 import os
@@ -999,16 +1000,15 @@ def apply_configuration(
     except Exception:
         prev_restore = None
     had_prior_restore = bool(prev_restore and prev_restore.get("files"))
-
-    files = dict(prev_restore.get("files", {})) if had_prior_restore else {}
-    gest_paths = list(prev_restore.get("gestures_updated_paths", [])) if had_prior_restore else []
-    prior_resolved = set(files.keys())
+    prev_restore_snapshot = copy.deepcopy(prev_restore) if had_prior_restore else None
 
     def _entry_matches_disk(entry, cur_content, cur_ident):
         exp_after = _identity_from_json(entry.get("expected_after"))
         if exp_after is not None:
             return cur_ident == exp_after
         exp_in = _identity_from_json(entry.get("expected_in"))
+        if "expected_in" not in entry:
+            exp_in = _identity_from_json(entry.get("expected_before"))
         if exp_in is not None and cur_ident == exp_in:
             return True
         next_hash = entry.get("next_sha256")
@@ -1016,15 +1016,64 @@ def apply_configuration(
             return True
         return False
 
+    # If an unrecovered journal is already on disk, verify every entry still
+    # matches disk before planning/modifying anything. On any mismatch (e.g.
+    # an intervening user edit), keep the original journal completely intact
+    # and require an explicit recovery decision instead of taking ownership.
+    if had_prior_restore:
+        mismatched = []
+        matching_restorable = False
+        for entry in prev_restore_snapshot.get("files", {}).values():
+            p = Path(entry["path"])
+            try:
+                cur_c, cur_id = read_stable(p)
+            except Exception:
+                mismatched.append(str(p))
+                continue
+            if not _entry_matches_disk(entry, cur_c, cur_id):
+                mismatched.append(str(p))
+            else:
+                exp_before = _identity_from_json(entry.get("expected_before"))
+                if entry.get("expected_after") is not None or cur_id != exp_before:
+                    matching_restorable = True
+        if mismatched:
+            names = ", ".join(Path(m).name for m in mismatched)
+            msg = (
+                f"Configuration changed outside OmaGuake since the previous incomplete update ({names}). "
+                "The original recovery journal was kept intact; choose whether to discard recovery or restore matching files."
+            )
+            return {
+                "success": False,
+                "partial": True,
+                "journal_mismatch": True,
+                "mismatch_files": mismatched,
+                "bindings_updated": False,
+                "gestures_updated": prev_restore_snapshot.get("gestures_updated_paths", []),
+                "gestures_failed": [],
+                "reload_ok": False,
+                "reload_error": "",
+                "can_restore": matching_restorable,
+                "can_discard_recovery": True,
+                "error": msg,
+                "message": msg,
+            }
+
+    files = copy.deepcopy(prev_restore_snapshot.get("files", {})) if had_prior_restore else {}
+    gest_paths = list(prev_restore_snapshot.get("gestures_updated_paths", [])) if had_prior_restore else []
+    prior_resolved = set(files.keys())
+
     def _register_planned_file(path_obj, resolved, existed, prev_content, exp_before, next_content):
         next_hash = _sha256_text(next_content)
         if resolved in files:
             prev_entry = files[resolved]
-            if retry or _entry_matches_disk(prev_entry, prev_content, exp_before):
-                prev_entry["expected_in"] = _identity_to_json(exp_before)
-                prev_entry["next_sha256"] = next_hash
-                prev_entry["expected_after"] = None
-                return
+            if not _entry_matches_disk(prev_entry, prev_content, exp_before):
+                raise ConcurrentEditError(
+                    f"refusing to overwrite pending recovery entry for {path_obj}: file changed outside OmaGuake"
+                )
+            prev_entry["expected_in"] = _identity_to_json(exp_before)
+            prev_entry["next_sha256"] = next_hash
+            prev_entry["expected_after"] = None
+            return
         files[resolved] = {
             "path": str(path_obj),
             "resolved": resolved,
@@ -1037,24 +1086,41 @@ def apply_configuration(
             "cleanup_backups": [],
         }
 
-    if will_write_bindings:
-        _register_planned_file(
-            BINDINGS_LUA, bindings_resolved, expected is not None, existing, expected, new_content
-        )
+    try:
+        if will_write_bindings:
+            _register_planned_file(
+                BINDINGS_LUA, bindings_resolved, expected is not None, existing, expected, new_content
+            )
 
-    for item in gesture_plans:
-        if item["resolved"] == bindings_resolved and will_write_bindings:
-            # Step 2 for bindings.lua will be journaled right after Step 1
-            # finishes with Step 1's post-write identity and content.
-            continue
-        _register_planned_file(
-            item["path"],
-            item["resolved"],
-            True,
-            item["content"],
-            item["expected"],
-            item["new_content"],
-        )
+        for item in gesture_plans:
+            if item["resolved"] == bindings_resolved and will_write_bindings:
+                # Step 2 for bindings.lua will be journaled right after Step 1
+                # finishes with Step 1's post-write identity and content.
+                continue
+            _register_planned_file(
+                item["path"],
+                item["resolved"],
+                True,
+                item["content"],
+                item["expected"],
+                item["new_content"],
+            )
+    except ConcurrentEditError as e:
+        return {
+            "success": False,
+            "partial": True,
+            "journal_mismatch": True,
+            "mismatch_files": [str(BINDINGS_LUA)],
+            "bindings_updated": False,
+            "gestures_updated": gest_paths,
+            "gestures_failed": [],
+            "reload_ok": False,
+            "reload_error": "",
+            "can_restore": False,
+            "can_discard_recovery": True,
+            "error": str(e),
+            "message": str(e),
+        }
 
     if files:
         try:
@@ -1083,9 +1149,9 @@ def apply_configuration(
                     _clear_restore_state()
                 except Exception:
                     pass
-            elif prev_restore is not None:
+            elif prev_restore_snapshot is not None:
                 try:
-                    _save_restore_state(prev_restore)
+                    _save_restore_state(prev_restore_snapshot)
                 except Exception:
                     pass
             return {
@@ -1264,6 +1330,8 @@ def restore_configuration():
 
     restored = []
     failed = []
+    mismatch_files = []
+    non_mismatch_failed = []
     remaining_files = {}
 
     for res_key, entry in state.get("files", {}).items():
@@ -1326,8 +1394,13 @@ def restore_configuration():
                     pass
             if needs_restore:
                 restored.append(str(p))
+        except ConcurrentEditError as e:
+            failed.append({"path": str(p), "error": str(e)})
+            mismatch_files.append(str(p))
+            remaining_files[res_key] = entry
         except Exception as e:
             failed.append({"path": str(p), "error": str(e)})
+            non_mismatch_failed.append(str(p))
             remaining_files[res_key] = entry
 
     if failed:
@@ -1342,8 +1415,12 @@ def restore_configuration():
         err_msg = "; ".join(f"{Path(item['path']).name}: {item['error']}" for item in failed)
         return {
             "success": False,
+            "journal_mismatch": bool(mismatch_files),
+            "mismatch_files": mismatch_files,
             "restored": restored,
             "failed": failed,
+            "can_restore": bool(non_mismatch_failed),
+            "can_discard_recovery": True,
             "reload_ok": False,
             "error": err_msg,
         }
@@ -1370,6 +1447,16 @@ def restore_configuration():
         "reload_ok": True,
         "message": "Previous configuration restored.",
     }
+
+
+def discard_recovery():
+    """Explicit user recovery decision: discard the pending recovery journal
+    and keep the current configuration files on disk as-is."""
+    try:
+        _clear_restore_state()
+    except Exception as e:
+        return {"success": False, "error": f"Could not discard recovery record: {e}"}
+    return {"success": True, "message": "Recovery record discarded."}
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
@@ -1420,6 +1507,11 @@ if __name__ == "__main__":
             sys.exit(1)
     elif action == "restore":
         res = restore_configuration()
+        print(json.dumps(res))
+        if not res.get("success"):
+            sys.exit(1)
+    elif action == "discard-recovery":
+        res = discard_recovery()
         print(json.dumps(res))
         if not res.get("success"):
             sys.exit(1)
