@@ -412,6 +412,28 @@ class TestConcurrentEditGuard(unittest.TestCase):
         self.assertEqual(self.lua.read_text(), "saved while we were staging\n")
         self.assertFalse([p for p in self.d.iterdir() if ".tmp." in p.name])
 
+    def test_access_restriction_during_staging_is_caught(self):
+        # A restriction (chmod) lands after the read but while we stage: the
+        # file's content identity is unchanged, so the freshness check must
+        # also watch mode/uid/gid - otherwise the rewrite would restore the
+        # looser access we read earlier over the tighter one.
+        self.lua.write_text("content\n")
+        os.chmod(self.lua, 0o644)
+        content, expected = cc.read_stable(self.lua)
+        real_mkstemp = cc.tempfile.mkstemp
+
+        def mkstemp_then_restrict(*a, **k):
+            r = real_mkstemp(*a, **k)
+            os.chmod(self.lua, 0o400)  # no content, mtime, size or inode change
+            return r
+
+        with mock.patch.object(cc.tempfile, "mkstemp", mkstemp_then_restrict):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(self.lua, "our stale rewrite\n", expected)
+        self.assertEqual(os.stat(self.lua).st_mode & 0o777, 0o400)
+        self.assertEqual(self.lua.read_text(), "content\n")
+        self.assertFalse([p for p in self.d.iterdir() if ".tmp." in p.name])
+
     def test_ensure_blur_rule_skips_when_file_changes_underneath(self):
         # End-to-end startup path: force a change to land between the read and
         # the write and check ensure_blur_rule skips instead of clobbering.
@@ -442,7 +464,9 @@ class TestCopyAccess(unittest.TestCase):
         d = pathlib.Path(self.tmp.name)
         self.src = d / "src"
         self.src.write_text("x\n")
-        os.chmod(self.src, 0o600)
+        # Group bits set: the fallback chmod raises an inherited mask from 000
+        # to r, which is what would activate inherited named entries.
+        os.chmod(self.src, 0o644)
         self.dst = d / "dst"
         self.dst.write_text("y\n")
 
@@ -462,7 +486,46 @@ class TestCopyAccess(unittest.TestCase):
             os.chmod(self.dst, 0o666)
             with mock.patch.object(cc.os, "getxattr", side_effect=OSError(en, "none")):
                 cc._copy_access(self.src, self.dst)
-            self.assertEqual(os.stat(self.dst).st_mode & 0o777, 0o600)
+            self.assertEqual(os.stat(self.dst).st_mode & 0o777, 0o644)
+
+    def test_inherited_directory_acl_stripped_when_source_has_none(self):
+        # A file created fresh in a directory that carries a default ACL
+        # inherits that ACL: named entries exist but are masked off while the
+        # creation mode is 0600. _copy_access's mode fallback then raises the
+        # mask and would activate entries the source never granted. The
+        # inherited access ACL must be stripped, leaving exactly the mode bits.
+        d = pathlib.Path(self.tmp.name)
+        default_acl = acl_bytes([
+            (ACL_USER_OBJ, 0o7, 0),
+            (ACL_USER, 0o4, os.getuid()),
+            (ACL_GROUP_OBJ, 0o4, 0),
+            (ACL_MASK, 0o4, 0),
+            (ACL_OTHER, 0o0, 0),
+        ])
+        try:
+            os.setxattr(d, "system.posix_acl_default", default_acl)
+        except OSError:
+            self.skipTest("filesystem does not support default ACLs")
+        # src predates the default ACL (created in setUp), so it has none.
+        try:
+            os.getxattr(self.src, "system.posix_acl_access")
+            self.skipTest("src unexpectedly carries an ACL")
+        except OSError as e:
+            if e.errno != errno.ENODATA:
+                raise
+        # A staged file created the way mkstemp does: inside the dir, mode 0600.
+        fd, tmp_name = tempfile.mkstemp(dir=str(d), prefix="dst.tmp.")
+        os.close(fd)
+        try:
+            cc._copy_access(self.src, tmp_name)
+            self.assertEqual(os.stat(tmp_name).st_mode & 0o777, 0o644)
+            try:
+                os.getxattr(tmp_name, "system.posix_acl_access")
+                self.fail("staged file kept the inherited named ACL entries")
+            except OSError as e:
+                self.assertEqual(e.errno, errno.ENODATA)
+        finally:
+            os.unlink(tmp_name)
 
 
 if __name__ == "__main__":

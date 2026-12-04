@@ -389,8 +389,12 @@ class ConcurrentEditError(RuntimeError):
     the file was read; the rewrite is skipped, not applied."""
 
 def _identity(st):
-    """Cheap change-detector identity for a config file."""
-    return (st.st_ino, st.st_mtime_ns, st.st_size)
+    """Cheap change-detector identity for a config file. Includes the access
+    metadata (mode, uid, gid) so a permission/ownership restriction applied
+    while we stage is detected too, instead of being overwritten by the
+    looser access we read earlier."""
+    return (st.st_ino, st.st_mtime_ns, st.st_size,
+            st.st_mode, st.st_uid, st.st_gid)
 
 def _copy_access(src, dst, st=None):
     """Give `dst` the same POSIX access ACL as `src`, or the classic mode bits
@@ -414,6 +418,19 @@ def _copy_access(src, dst, st=None):
         # other error is a real failure: guessing from st_mode risks applying
         # a mask we did not read, so refuse instead of falling back.
         if e.errno in (errno.ENODATA, errno.ENOTSUP):
+            # A freshly staged file inherits the PARENT DIRECTORY's default
+            # ACL, so dst may carry named entries the source never granted.
+            # The 0600 creation mode masks them off, but the chmod below
+            # raises that mask and activates them. Strip the inherited
+            # access ACL first, so dst's access is exactly the source's
+            # mode bits and nothing else.
+            try:
+                os.removexattr(dst, "system.posix_acl_access")
+            except OSError as e2:
+                if e2.errno not in (errno.ENODATA, errno.ENOTSUP):
+                    raise RuntimeError(
+                        f"cannot clear the ACL {dst} inherited ({e2}); "
+                        "refusing to leave it wider than the source") from e2
             os.chmod(dst, stat.S_IMODE(st.st_mode))
             return st
         raise RuntimeError(
@@ -433,8 +450,9 @@ def read_stable(path):
     this read makes the rewrite raise instead of silently clobbering it.
     expected is None for a file that does not exist yet (a fresh create).
     Stat before reading so an edit inside the read window is still detected.
-    shortcut: identity is (ino, mtime_ns, size); a same-size edit within one
-    mtime tick slips it, which an flock would close if this ever matters."""
+    shortcut: identity is (ino, mtime_ns, size, mode, uid, gid); a same-size
+    edit within one mtime tick slips it, which an flock would close if this
+    ever matters."""
     try:
         st = os.stat(path)
     except FileNotFoundError:
