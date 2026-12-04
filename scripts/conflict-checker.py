@@ -678,7 +678,14 @@ def _plan_gesture_conflict_edits(target_fingers):
     return planned, plan_failed
 
 
-def disable_gesture_conflicts_in_configs(target_fingers, planned=None, on_backup=None, on_written=None):
+def disable_gesture_conflicts_in_configs(
+    target_fingers,
+    planned=None,
+    on_before_write=None,
+    on_backup=None,
+    on_written=None,
+    on_write_failed=None,
+):
     if planned is None:
         planned, failed = _plan_gesture_conflict_edits(target_fingers)
     else:
@@ -687,30 +694,48 @@ def disable_gesture_conflicts_in_configs(target_fingers, planned=None, on_backup
     for item in planned:
         p = item["path"]
         resolved = item["resolved"]
+        expected = item["expected"]
+        new_content = item["new_content"]
+        if new_content == item["content"]:
+            continue
         bak = None
         try:
-            content, expected = read_stable(p)
-            new_content = _rewrite_gestures_in_text(content, target_fingers)
-            if new_content != content:
-                # One-way edit: keep a copy so the user can undo it.
-                bak = backup_file(p)
-                if on_backup is not None and bak is not None:
-                    on_backup(resolved, str(bak))
-                id_after = atomic_write(p, new_content, expected)
-                if on_written is not None:
-                    on_written(resolved, id_after)
-                updated.append({
-                    "path": str(p),
-                    "resolved": resolved,
-                    "backup": str(bak) if bak is not None else "",
-                    "expected_after": _identity_to_json(id_after),
-                })
+            # Verify the file has not changed since it was journaled before
+            # creating a backup, and bind atomic_write strictly to the
+            # journaled `expected` identity and `new_content`.
+            try:
+                cur_ident = _identity(os.stat(p), p)
+            except FileNotFoundError:
+                cur_ident = None
+            if cur_ident != expected:
+                raise ConcurrentEditError(
+                    f"refusing to replace {p}: it changed after it was read")
+
+            if on_before_write is not None:
+                on_before_write(resolved, expected, new_content)
+
+            # One-way edit: keep a copy so the user can undo it.
+            bak = backup_file(p)
+            if on_backup is not None and bak is not None:
+                on_backup(resolved, str(bak))
+            id_after = atomic_write(p, new_content, expected)
+            if on_written is not None:
+                on_written(resolved, id_after)
+            updated.append({
+                "path": str(p),
+                "resolved": resolved,
+                "backup": str(bak) if bak is not None else "",
+                "expected_after": _identity_to_json(id_after),
+            })
         except Exception as e:
+            bak_str = str(bak) if bak is not None else ""
             if bak is not None:
                 try:
                     os.unlink(bak)
                 except OSError:
                     pass
+            if on_write_failed is not None:
+                on_write_failed(resolved, bak_str)
             warn(f"could not rewrite gesture conflicts in {p}", e)
             failed.append({"path": str(p), "error": str(e)})
     return {"updated": updated, "failed": failed}
@@ -977,20 +1002,28 @@ def apply_configuration(
 
     files = dict(prev_restore.get("files", {})) if had_prior_restore else {}
     gest_paths = list(prev_restore.get("gestures_updated_paths", [])) if had_prior_restore else []
+    prior_resolved = set(files.keys())
 
-    def _register_planned_file(path_obj, resolved, existed, prev_content, exp_before, planned_hashes):
+    def _entry_matches_disk(entry, cur_content, cur_ident):
+        exp_after = _identity_from_json(entry.get("expected_after"))
+        if exp_after is not None:
+            return cur_ident == exp_after
+        exp_in = _identity_from_json(entry.get("expected_in"))
+        if exp_in is not None and cur_ident == exp_in:
+            return True
+        next_hash = entry.get("next_sha256")
+        if next_hash and cur_content is not None and _sha256_text(cur_content) == next_hash:
+            return True
+        return False
+
+    def _register_planned_file(path_obj, resolved, existed, prev_content, exp_before, next_content):
+        next_hash = _sha256_text(next_content)
         if resolved in files:
             prev_entry = files[resolved]
-            prev_exp_after = _identity_from_json(prev_entry.get("expected_after"))
-            prev_hashes = prev_entry.get("planned_sha256s") or []
-            if retry or exp_before == prev_exp_after or (
-                prev_content is not None and _sha256_text(prev_content) in prev_hashes
-            ):
-                merged_hashes = list(prev_hashes)
-                for h in planned_hashes:
-                    if h not in merged_hashes:
-                        merged_hashes.append(h)
-                prev_entry["planned_sha256s"] = merged_hashes
+            if retry or _entry_matches_disk(prev_entry, prev_content, exp_before):
+                prev_entry["expected_in"] = _identity_to_json(exp_before)
+                prev_entry["next_sha256"] = next_hash
+                prev_entry["expected_after"] = None
                 return
         files[resolved] = {
             "path": str(path_obj),
@@ -998,25 +1031,21 @@ def apply_configuration(
             "existed": existed,
             "prev_content": prev_content if existed else None,
             "expected_before": _identity_to_json(exp_before),
-            "planned_sha256s": list(planned_hashes),
+            "expected_in": _identity_to_json(exp_before),
+            "next_sha256": next_hash,
             "expected_after": None,
             "cleanup_backups": [],
         }
 
     if will_write_bindings:
-        b_hashes = [_sha256_text(new_content)]
-        if enable_gestures and disable_gestures:
-            after_gest = _rewrite_gestures_in_text(new_content, gesture_fingers)
-            if after_gest != new_content:
-                b_hashes.append(_sha256_text(after_gest))
         _register_planned_file(
-            BINDINGS_LUA, bindings_resolved, expected is not None, existing, expected, b_hashes
+            BINDINGS_LUA, bindings_resolved, expected is not None, existing, expected, new_content
         )
 
     for item in gesture_plans:
         if item["resolved"] == bindings_resolved and will_write_bindings:
-            # Already registered above with bindings.lua's original pre-edit
-            # content and both step hashes.
+            # Step 2 for bindings.lua will be journaled right after Step 1
+            # finishes with Step 1's post-write identity and content.
             continue
         _register_planned_file(
             item["path"],
@@ -1024,7 +1053,7 @@ def apply_configuration(
             True,
             item["content"],
             item["expected"],
-            [_sha256_text(item["new_content"])],
+            item["new_content"],
         )
 
     if files:
@@ -1054,6 +1083,11 @@ def apply_configuration(
                     _clear_restore_state()
                 except Exception:
                     pass
+            elif prev_restore is not None:
+                try:
+                    _save_restore_state(prev_restore)
+                except Exception:
+                    pass
             return {
                 "success": False,
                 "partial": had_prior_restore,
@@ -1061,14 +1095,37 @@ def apply_configuration(
                 "error": f"Could not update {BINDINGS_LUA}: {e}",
             }
         files[bindings_resolved]["expected_after"] = _identity_to_json(bindings_id_after)
+        files[bindings_resolved]["next_sha256"] = None
         try:
             _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
         except Exception as e:
             state_write_error = f"Could not update recovery record: {e}"
 
+    # Bind any gesture-pass edit of bindings.lua strictly to Step 1's written
+    # bytes and post-write identity (never re-reading newer bytes from disk).
+    if enable_gestures and disable_gestures and will_write_bindings:
+        after_gest = _rewrite_gestures_in_text(new_content, gesture_fingers)
+        gesture_plans = [item for item in gesture_plans if item["resolved"] != bindings_resolved]
+        if after_gest != new_content:
+            gesture_plans.insert(0, {
+                "path": BINDINGS_LUA,
+                "resolved": bindings_resolved,
+                "content": new_content,
+                "expected": bindings_id_after,
+                "new_content": after_gest,
+            })
+
     gestures_updated = []
     gestures_failed = list(gesture_plan_failed)
     if enable_gestures and disable_gestures and gesture_plans:
+        def _on_before_write(resolved, expected_in, next_text):
+            entry = files.get(resolved)
+            if entry is not None:
+                entry["expected_in"] = _identity_to_json(expected_in)
+                entry["next_sha256"] = _sha256_text(next_text)
+                entry["expected_after"] = None
+                _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+
         def _on_backup(resolved, bak_path):
             entry = files.get(resolved)
             if entry is not None and bak_path not in entry.setdefault("cleanup_backups", []):
@@ -1079,6 +1136,7 @@ def apply_configuration(
             entry = files.get(resolved)
             if entry is not None:
                 entry["expected_after"] = _identity_to_json(id_after)
+                entry["next_sha256"] = None
                 if entry["path"] not in gest_paths:
                     gest_paths.append(entry["path"])
                 try:
@@ -1088,6 +1146,27 @@ def apply_configuration(
                     if not state_write_error:
                         state_write_error = f"Could not update recovery record: {e}"
 
+        def _on_write_failed(resolved, bak_str):
+            entry = files.get(resolved)
+            if entry is None:
+                return
+            if bak_str and bak_str in entry.get("cleanup_backups", []):
+                entry["cleanup_backups"].remove(bak_str)
+            if resolved == bindings_resolved and bindings_updated:
+                entry["expected_after"] = _identity_to_json(bindings_id_after)
+                entry["next_sha256"] = None
+            elif resolved not in prior_resolved:
+                files.pop(resolved, None)
+            try:
+                if files:
+                    _save_restore_state({"files": files, "gestures_updated_paths": gest_paths})
+                else:
+                    _clear_restore_state()
+            except Exception as e:
+                nonlocal state_write_error
+                if not state_write_error:
+                    state_write_error = f"Could not update recovery record: {e}"
+
         # Disable the user's conflicting gestures only after our replacement
         # block is committed: doing it before the write left the gestures
         # disabled with no replacement when the write failed. The pass skips
@@ -1095,8 +1174,10 @@ def apply_configuration(
         gest_res = disable_gesture_conflicts_in_configs(
             gesture_fingers,
             planned=gesture_plans,
+            on_before_write=_on_before_write,
             on_backup=_on_backup,
             on_written=_on_written,
+            on_write_failed=_on_write_failed,
         )
         gestures_updated = gest_res["updated"]
         gestures_failed.extend(gest_res["failed"])
@@ -1111,7 +1192,12 @@ def apply_configuration(
 
     if gestures_failed or not reload_ok or state_write_error:
         can_restore = bool(files)
-        if files and state_write_error:
+        if not can_restore and not had_prior_restore:
+            try:
+                _clear_restore_state()
+            except Exception:
+                pass
+        elif files and state_write_error:
             # Try one more flush; even if it fails, the pre-edit recovery
             # record saved before the first write remains on disk.
             try:
@@ -1186,7 +1272,11 @@ def restore_configuration():
             cur_content, current_expected = read_stable(p)
             exp_after = _identity_from_json(entry.get("expected_after"))
             exp_before = _identity_from_json(entry.get("expected_before"))
-            planned_hashes = entry.get("planned_sha256s") or []
+            exp_in = _identity_from_json(entry.get("expected_in"))
+            if "expected_in" not in entry:
+                exp_in = exp_before
+            next_hash = entry.get("next_sha256")
+            legacy_hashes = entry.get("planned_sha256s") or []
 
             if exp_after is not None:
                 if current_expected != exp_after:
@@ -1194,12 +1284,17 @@ def restore_configuration():
                         f"refusing to restore {p}: it changed after OmaGuake modified it")
                 needs_restore = True
             else:
-                # Interrupted before expected_after was flushed: check whether the
-                # file is still untouched (exp_before) or holds one of our
-                # planned pre-recorded contents.
-                if current_expected == exp_before:
-                    needs_restore = False
-                elif current_expected is not None and _sha256_text(cur_content) in planned_hashes:
+                # Interrupted before expected_after was flushed for the in-flight
+                # revision: either the file is still at expected_in (untouched
+                # if expected_in == expected_before, or holding the prior step's
+                # revision if expected_in != expected_before), or it already holds
+                # next_sha256 from the in-flight atomic_write.
+                if current_expected == exp_in:
+                    needs_restore = (exp_in != exp_before)
+                elif current_expected is not None and (
+                    (next_hash and _sha256_text(cur_content) == next_hash)
+                    or (_sha256_text(cur_content) in legacy_hashes)
+                ):
                     needs_restore = True
                 else:
                     raise ConcurrentEditError(

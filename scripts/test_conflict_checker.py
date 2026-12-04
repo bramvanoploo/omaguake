@@ -394,6 +394,111 @@ class TestApplyConfiguration(unittest.TestCase):
         self.assertTrue(r_res["success"], r_res)
         self.assertEqual(self.content(), orig_lua)
 
+    def test_intervening_edit_between_plan_and_gesture_rewrite_is_rejected_not_erased(self):
+        # Finding: gesture rewrites must bind strictly to their journaled
+        # input; an intervening edit after planning must raise
+        # ConcurrentEditError rather than being overwritten and later erased by
+        # Restore with the older journaled snapshot.
+        orig_lua = self.content()
+        cfg = pathlib.Path(self.tmp.name) / "input.lua"
+        cfg.write_text('hl.gesture({ fingers = 3, direction = "down" })\n')
+        intervening = '-- user edited during apply\nhl.gesture({ fingers = 3, direction = "down" })\n'
+
+        real_atomic_write = cc.atomic_write
+
+        def edit_cfg_after_bindings(path, content, expected=cc._NO_EXPECTED):
+            res_id = real_atomic_write(path, content, expected)
+            if pathlib.Path(path) == self.lua:
+                cfg.write_text(intervening)
+            return res_id
+
+        with mock.patch.object(cc, "atomic_write", edit_cfg_after_bindings):
+            res = cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+
+        self.assertFalse(res["success"])
+        self.assertTrue(res["partial"])
+        self.assertEqual(len(res["gestures_failed"]), 1)
+        self.assertEqual(cfg.read_text(), intervening)
+        self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir()
+                          if p.name.startswith("input.lua.") and p.name.endswith(".bak")])
+
+        # Restore reverts bindings.lua without erasing the user's edit in input.lua.
+        r_res = cc.restore_configuration()
+        self.assertTrue(r_res["success"], r_res)
+        self.assertEqual(self.content(), orig_lua)
+        self.assertEqual(cfg.read_text(), intervening)
+
+    def test_interruption_after_second_revision_on_same_file_restores_original(self):
+        # Finding: when bindings and gestures both modify bindings.lua, the
+        # second revision must be journaled BEFORE writing it, so an
+        # interruption after the second write does not leave only the first
+        # revision recorded and cause Restore to refuse the second revision.
+        orig_lua = (
+            '-- user bindings + gesture\n'
+            'hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n'
+            'hl.gesture({ fingers = 3, direction = "down" })\n'
+        )
+        self.lua.write_text(orig_lua)
+
+        real_atomic_write = cc.atomic_write
+        writes = {"n": 0}
+
+        def interrupt_after_second_bindings_write(path, content, expected=cc._NO_EXPECTED):
+            res_id = real_atomic_write(path, content, expected)
+            if pathlib.Path(path) == self.lua:
+                writes["n"] += 1
+                if writes["n"] == 2:
+                    raise KeyboardInterrupt("interrupted after second revision")
+            return res_id
+
+        with mock.patch.object(cc, "atomic_write", interrupt_after_second_bindings_write):
+            with self.assertRaises(KeyboardInterrupt):
+                cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+
+        self.assertEqual(writes["n"], 2)
+        self.assertIn("-- Disabled by OmaGuake", self.content())
+        self.assertIn("BEGIN bramvanoploo.omaguake", self.content())
+
+        r_res = cc.restore_configuration()
+        self.assertTrue(r_res["success"], r_res)
+        self.assertEqual(self.content(), orig_lua)
+        self.assertFalse(self.restore_file.exists())
+        self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir() if p.name.endswith(".bak")])
+
+    def test_interruption_before_second_revision_on_same_file_restores_first(self):
+        # Also verify interruption AFTER Step 2 is journaled and BEFORE Step 2
+        # writes: Step 1 is already on disk (`expected_in != expected_before`)
+        # and Restore reverts it cleanly to original.
+        orig_lua = (
+            '-- user bindings + gesture\n'
+            'hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n'
+            'hl.gesture({ fingers = 3, direction = "down" })\n'
+        )
+        self.lua.write_text(orig_lua)
+
+        real_atomic_write = cc.atomic_write
+        writes = {"n": 0}
+
+        def interrupt_before_second_write(path, content, expected=cc._NO_EXPECTED):
+            if pathlib.Path(path) == self.lua:
+                writes["n"] += 1
+                if writes["n"] == 2:
+                    raise KeyboardInterrupt("interrupted before second write")
+            return real_atomic_write(path, content, expected)
+
+        with mock.patch.object(cc, "atomic_write", interrupt_before_second_write):
+            with self.assertRaises(KeyboardInterrupt):
+                cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+
+        self.assertIn("BEGIN bramvanoploo.omaguake", self.content())
+        self.assertNotIn("-- Disabled by OmaGuake", self.content())
+
+        r_res = cc.restore_configuration()
+        self.assertTrue(r_res["success"], r_res)
+        self.assertEqual(self.content(), orig_lua)
+        self.assertFalse(self.restore_file.exists())
+        self.assertFalse([p for p in pathlib.Path(self.tmp.name).iterdir() if p.name.endswith(".bak")])
+
     def test_failed_hyprctl_reload_reports_partial_and_retry_succeeds(self):
         def failing_reload(*a, **k):
             raise subprocess.CalledProcessError(1, ["hyprctl", "reload"], stderr="socket error")
