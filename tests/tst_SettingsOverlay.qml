@@ -437,26 +437,49 @@ Item {
             let applyOut = findChild(so, "applyProcStdout")
             verify(!!applyProc && !!applyOut)
 
+            let initialTargets = [
+                {
+                    path: "/hypr/input.lua",
+                    resolved: "/hypr/input.lua",
+                    identity: [1, 100, 50, 33188, 1000, 1000, null],
+                    content_sha256: "aaaa",
+                    planned_sha256: "bbbb"
+                },
+                {
+                    path: "/hypr/t2-trackpad.lua",
+                    resolved: "/hypr/t2-trackpad.lua",
+                    identity: [2, 100, 50, 33188, 1000, 1000, null],
+                    content_sha256: "cccc",
+                    planned_sha256: "dddd"
+                }
+            ]
             so.suggestedGestureConflict = true
             so.suggestedGestureConflictMessage = "Conflicts in input.lua and t2-trackpad.lua"
-            so.suggestedGestureRewriteFiles = ["/hypr/input.lua", "/hypr/t2-trackpad.lua"]
+            so.suggestedGestureRewriteTargets = initialTargets
 
-            // Approve replacing disclosed files -> passes approved file list to apply CLI.
-            so.applyGesturesDirectly(true, 3, true, so.suggestedGestureRewriteFiles)
-            compare(applyProc.command[8], JSON.stringify(["/hypr/input.lua", "/hypr/t2-trackpad.lua"]))
+            // Approve replacing disclosed targets -> passes full target bindings to apply CLI.
+            so.applyGesturesDirectly(true, 3, true, so.suggestedGestureRewriteTargets)
+            compare(applyProc.command[8], JSON.stringify(initialTargets))
 
-            // If an undisclosed conflicting file appeared meanwhile, apply returns conflict_type: gesture
-            // and re-opens the gesture conflict modal with the updated file list.
+            // If an undisclosed conflicting file or modified target appeared meanwhile,
+            // apply returns conflict_type: gesture and re-opens the dialog with updated targets.
+            let updatedTargets = initialTargets.concat([{
+                path: "/hypr/extra.lua",
+                resolved: "/hypr/extra.lua",
+                identity: [3, 100, 50, 33188, 1000, 1000, null],
+                content_sha256: "eeee",
+                planned_sha256: "ffff"
+            }])
             applyOut.simulate(JSON.stringify({
                 success: false,
                 partial: false,
                 conflict_type: "gesture",
                 error: "3-finger swipe up in input.lua, t2-trackpad.lua, extra.lua",
-                rewrite_files: ["/hypr/input.lua", "/hypr/t2-trackpad.lua", "/hypr/extra.lua"]
+                rewrite_targets: updatedTargets
             }))
             compare(so.gestureConflictDialogOpen, true)
-            compare(so.suggestedGestureRewriteFiles.length, 3)
-            compare(so.suggestedGestureRewriteFiles[2], "/hypr/extra.lua")
+            compare(so.suggestedGestureRewriteTargets.length, 3)
+            compare(so.suggestedGestureRewriteTargets[2].resolved, "/hypr/extra.lua")
             compare(so.gesturesEnabled, false)
 
             so.destroy()

@@ -1495,11 +1495,16 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
             {pathlib.Path(p).resolve() for p in status["suggested_gesture_rewrite_files"]},
             {input_lua.resolve(), t2_lua.resolve()},
         )
+        self.assertEqual(len(status["suggested_gesture_rewrite_targets"]), 2)
 
         # Partial approval (only input.lua) must refuse before touching any file.
         with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
             res_partial = cc.apply_configuration(
-                "F12", True, 3, disable_gestures=True, approved_gesture_files=[str(input_lua)]
+                "F12",
+                True,
+                3,
+                disable_gestures=True,
+                approved_gesture_files=[res_check["rewrite_targets"][0]],
             )
         self.assertFalse(res_partial["success"])
         self.assertEqual(res_partial.get("conflict_type"), "gesture")
@@ -1507,18 +1512,79 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         self.assertEqual(t2_lua.read_text(), t2_orig)
         self.assertNotIn("BEGIN bramvanoploo.omaguake", self.lua.read_text())
 
-        # Full approval rewrites both loaded files cleanly.
+        # Bare path strings without file identity/planned diff must also be refused.
         with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
-            res_ok = cc.apply_configuration(
+            res_strings = cc.apply_configuration(
                 "F12",
                 True,
                 3,
                 disable_gestures=True,
                 approved_gesture_files=res_check["rewrite_files"],
             )
+        self.assertFalse(res_strings["success"])
+        self.assertEqual(res_strings.get("conflict_type"), "gesture")
+
+        # Full target approval rewrites both loaded files cleanly.
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_ok = cc.apply_configuration(
+                "F12",
+                True,
+                3,
+                disable_gestures=True,
+                approved_gesture_files=res_check["rewrite_targets"],
+            )
         self.assertTrue(res_ok["success"], res_ok)
         self.assertIn(cc.DISABLED_GESTURE_MARKER, input_lua.read_text())
         self.assertIn(cc.DISABLED_GESTURE_MARKER, t2_lua.read_text())
+
+    def test_gesture_approval_rejects_modified_gesture_or_retargeted_symlink_at_same_path(self):
+        real_a = self.hypr / "real_a.lua"
+        real_b = self.hypr / "real_b.lua"
+        real_a.write_text('hl.gesture({ fingers = 3, direction = "up", action = "workspace +1" })\n')
+        real_b.write_text('hl.gesture({ fingers = 3, direction = "down", action = "workspace -1" })\n')
+        link_cfg = self.hypr / "input.lua"
+        link_cfg.symlink_to(real_a)
+        (self.hypr / "hyprland.lua").write_text('require("hypr.input")\nrequire("hypr.bindings")\n')
+
+        res_check = cc.check_gesture_conflict(3)
+        self.assertTrue(res_check["conflict"])
+        approved = res_check["rewrite_targets"]
+
+        # Case 1: Same resolved file, but conflicting gesture changed before apply.
+        edited = 'hl.gesture({ fingers = 3, direction = "up", action = "killactive" })\n'
+        real_a.write_text(edited)
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_changed = cc.apply_configuration(
+                "F12", True, 3, disable_gestures=True, approved_gesture_files=approved
+            )
+        self.assertFalse(res_changed["success"])
+        self.assertEqual(res_changed.get("conflict_type"), "gesture")
+        self.assertEqual(real_a.read_text(), edited)
+        self.assertNotIn("BEGIN bramvanoploo.omaguake", self.lua.read_text())
+
+        # Refresh approval, then retarget the symlink to a different file at the same path.
+        approved_new = res_changed["rewrite_targets"]
+        link_cfg.unlink()
+        link_cfg.symlink_to(real_b)
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_retargeted = cc.apply_configuration(
+                "F12", True, 3, disable_gestures=True, approved_gesture_files=approved_new
+            )
+        self.assertFalse(res_retargeted["success"])
+        self.assertEqual(res_retargeted.get("conflict_type"), "gesture")
+        self.assertNotIn(cc.DISABLED_GESTURE_MARKER, real_b.read_text())
+
+        # Approving the refreshed targets succeeds.
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_ok = cc.apply_configuration(
+                "F12",
+                True,
+                3,
+                disable_gestures=True,
+                approved_gesture_files=res_retargeted["rewrite_targets"],
+            )
+        self.assertTrue(res_ok["success"], res_ok)
+        self.assertIn(cc.DISABLED_GESTURE_MARKER, real_b.read_text())
 
     def test_disable_gestures_and_uninstall_restore_user_gestures(self):
         (self.hypr / "hyprland.lua").write_text(

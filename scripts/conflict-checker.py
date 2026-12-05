@@ -428,14 +428,16 @@ def check_gesture_conflict(fingers=3):
     files_to_check = _iter_hypr_config_files()
     conflicts = []
     rewrite_files = []
+    rewrite_targets = []
     seen_rewrite = set()
     summary_parts = []
 
     for f in files_to_check:
         try:
-            raw_content = f.read_text(encoding="utf-8")
+            raw_content, file_ident = read_stable(f)
             content = OWN_BLOCK.sub("", raw_content)
-            will_rewrite = (_rewrite_gestures_in_text(raw_content, fingers) != raw_content)
+            rewritten = _rewrite_gestures_in_text(raw_content, fingers)
+            will_rewrite = (rewritten != raw_content)
             file_has_gesture_conflict = False
 
             # Check 3-finger drag if fingers == 3
@@ -504,6 +506,13 @@ def check_gesture_conflict(fingers=3):
                 if res not in seen_rewrite:
                     seen_rewrite.add(res)
                     rewrite_files.append(str(f))
+                    rewrite_targets.append({
+                        "path": str(f),
+                        "resolved": res,
+                        "identity": _identity_to_json(file_ident),
+                        "content_sha256": _sha256_text(raw_content),
+                        "planned_sha256": _sha256_text(rewritten),
+                    })
         except Exception as e:
             warn(f"could not scan {f} for gesture conflicts", e)
 
@@ -517,6 +526,7 @@ def check_gesture_conflict(fingers=3):
             "message": full_msg,
             "conflicts": conflicts,
             "rewrite_files": rewrite_files,
+            "rewrite_targets": rewrite_targets,
         }
 
     return {
@@ -524,6 +534,7 @@ def check_gesture_conflict(fingers=3):
         "message": f"{fingers}-finger swipe down (show) and swipe up (hide) gestures are available.",
         "conflicts": [],
         "rewrite_files": [],
+        "rewrite_targets": [],
     }
 
 def get_current_omaguake_status():
@@ -573,6 +584,7 @@ def get_current_omaguake_status():
         "suggested_gesture_conflict": gest_res["conflict"],
         "suggested_gesture_conflict_message": gest_res["message"] if gest_res["conflict"] else "",
         "suggested_gesture_rewrite_files": gest_res.get("rewrite_files", []) if gest_res["conflict"] else [],
+        "suggested_gesture_rewrite_targets": gest_res.get("rewrite_targets", []) if gest_res["conflict"] else [],
         "key_suggestions": find_free_suggestions(suggested_chord if s_conflict else ""),
         "pending_restore": _has_pending_restore(),
     }
@@ -1305,6 +1317,7 @@ def apply_configuration(
                     "error": gest_res["message"],
                     "conflicts": gest_res.get("conflicts", []),
                     "rewrite_files": gest_res.get("rewrite_files", []),
+                    "rewrite_targets": gest_res.get("rewrite_targets", []),
                 }
 
     # Read bindings.lua safely before touching anything on disk.
@@ -1374,9 +1387,40 @@ def apply_configuration(
     )
 
     if enable_gestures and disable_gestures and approved_gesture_files is not None:
-        approved_resolved = {str(Path(p).resolve()) for p in approved_gesture_files}
-        disabling_resolved = {item["resolved"] for item in gesture_plans if item.get("create_backup")}
-        if not disabling_resolved.issubset(approved_resolved):
+        def _approved_gesture_plan_matches():
+            approved_map = {}
+            for entry in approved_gesture_files:
+                if not isinstance(entry, dict):
+                    return False
+                res = entry.get("resolved")
+                ident_raw = entry.get("identity")
+                c_hash = entry.get("content_sha256")
+                p_hash = entry.get("planned_sha256")
+                if not isinstance(res, str) or not res or ident_raw is None or not c_hash or not p_hash:
+                    return False
+                try:
+                    ident = _identity_from_json(ident_raw)
+                except Exception:
+                    return False
+                approved_map[res] = (ident, c_hash, p_hash)
+
+            disabling_items = [item for item in gesture_plans if item.get("create_backup")]
+            planned_map = {
+                item["resolved"]: (
+                    item["expected"],
+                    _sha256_text(item["content"]),
+                    _sha256_text(item["new_content"]),
+                )
+                for item in disabling_items
+            }
+            if retry:
+                # On retry after a partial run, already-rewritten files have no
+                # active conflicts left, so require any remaining disabling edit
+                # to match the approved target/diff.
+                return all(approved_map.get(res) == sig for res, sig in planned_map.items())
+            return planned_map == approved_map
+
+        if not _approved_gesture_plan_matches():
             gest_res = check_gesture_conflict(gesture_fingers)
             return {
                 "success": False,
@@ -1385,6 +1429,7 @@ def apply_configuration(
                 "error": gest_res["message"],
                 "conflicts": gest_res.get("conflicts", []),
                 "rewrite_files": gest_res.get("rewrite_files", []),
+                "rewrite_targets": gest_res.get("rewrite_targets", []),
             }
 
     # Load any existing recovery journal BEFORE modifying anything: if a
@@ -2157,9 +2202,9 @@ if __name__ == "__main__":
             try:
                 parsed_files = json.loads(sys.argv[8])
                 if isinstance(parsed_files, list):
-                    approved_gest_files = [str(p) for p in parsed_files]
+                    approved_gest_files = parsed_files
             except Exception:
-                pass
+                approved_gest_files = []
         res = apply_configuration(
             chord,
             enable_gest,
