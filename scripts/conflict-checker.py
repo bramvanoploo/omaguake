@@ -840,17 +840,27 @@ def _is_regular_identity_at(name, dir_fd, expected_identity):
         os.close(fd)
 
 
-def _preserve_displaced_file(dir_fd, tmp_base, target):
-    """Move a displaced concurrent edit at `tmp_base` to a durable, non-active
-    `.concurrent.bak` filename beside `target` via RENAME_NOREPLACE and fsync
-    the directory. Always returns the preserved recovery path."""
+DISPLACED_PRUNE_AGE_SECONDS = 300
+
+
+def _preserve_displaced_file(dir_fd, src_base, target, src_dir_fd=None, src_dir_path=None):
+    """Move a displaced concurrent edit at `(src_dir_fd, src_base)` to a
+    durable, non-active `.concurrent.bak` filename beside `target` via
+    RENAME_NOREPLACE and fsync the directory. Always returns the preserved
+    recovery path."""
+    if src_dir_fd is None:
+        src_dir_fd = dir_fd
+    if src_dir_path is None:
+        src_dir_path = target.parent
     stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
     for n in range(1000):
         suffix = "" if n == 0 else f".{n}"
         rec_base = f"{target.name}.{stamp}{suffix}.concurrent.bak"
         try:
-            _renameat2(dir_fd, tmp_base, dir_fd, rec_base, _RENAME_NOREPLACE)
+            _renameat2(src_dir_fd, src_base, dir_fd, rec_base, _RENAME_NOREPLACE)
             os.fsync(dir_fd)
+            if src_dir_fd != dir_fd:
+                os.fsync(src_dir_fd)
             return str(target.parent / rec_base)
         except OSError as e:
             if e.errno == errno.EEXIST:
@@ -858,9 +868,183 @@ def _preserve_displaced_file(dir_fd, tmp_base, target):
             break
     try:
         os.fsync(dir_fd)
+        if src_dir_fd != dir_fd:
+            os.fsync(src_dir_fd)
     except OSError:
         pass
-    return str(target.parent / tmp_base)
+    return str(src_dir_path / src_base)
+
+
+def _open_displaced_dir(target_parent, dir_fd):
+    """Open (creating 0700 if needed) a private, symlink-safe directory on the
+    same filesystem as `dir_fd` to hold displaced old inodes without unlinking
+    them while an in-flight open could still resume on them.
+    Prefers STATE_DIR/displaced when on the same device; falls back to
+    `target_parent/.omaguake-displaced` on cross-device setups."""
+    target_dev = os.fstat(dir_fd).st_dev
+    chosen = None
+    state_parent = Path(RESTORE_STATE_FILE).parent
+    probe = state_parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        if probe.exists() and not state_parent.is_symlink() and os.stat(probe).st_dev == target_dev:
+            chosen = state_parent / "displaced"
+    except OSError:
+        chosen = None
+    if chosen is None:
+        chosen = target_parent / ".omaguake-displaced"
+
+    if chosen.parent.is_symlink():
+        raise RuntimeError(f"refusing to create displaced dir inside symlink {chosen.parent}")
+    chosen.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if chosen == state_parent / "displaced":
+        try:
+            if os.stat(state_parent).st_uid == os.getuid():
+                os.chmod(state_parent, 0o700)
+        except OSError:
+            pass
+    if chosen.is_symlink():
+        raise RuntimeError(f"refusing to use symlink displaced dir {chosen}")
+    disp_dir_fd = os.open(str(chosen), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(disp_dir_fd)
+        if st.st_dev != target_dev:
+            os.close(disp_dir_fd)
+            fallback = target_parent / ".omaguake-displaced"
+            fallback.mkdir(parents=True, exist_ok=True, mode=0o700)
+            if fallback.is_symlink():
+                raise RuntimeError(f"refusing to use symlink displaced dir {fallback}")
+            disp_dir_fd = os.open(str(fallback), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            chosen = fallback
+            st = os.fstat(disp_dir_fd)
+        if st.st_uid == os.getuid():
+            try:
+                os.fchmod(disp_dir_fd, 0o700)
+            except OSError:
+                pass
+        return disp_dir_fd, chosen
+    except BaseException:
+        try:
+            os.close(disp_dir_fd)
+        except OSError:
+            pass
+        raise
+
+
+def _quarantine_displaced_inode(src_dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256):
+    """Atomically move `(src_dir_fd, tmp_base)` into `disp_dir_fd` via
+    RENAME_NOREPLACE so its link count stays 1 (never unlinked while an
+    in-flight open could still resume on it), and fsync both directories."""
+    sha_tag = expected_sha256 if (expected_sha256 and _SHA256_HEX_RE.match(expected_sha256)) else "none"
+    prefix = target_base[:80]
+    for n in range(1000):
+        suffix = "" if n == 0 else f".{n}"
+        disp_name = f"{prefix}.{time.time_ns()}.{os.getpid()}{suffix}.{sha_tag}.displaced"
+        try:
+            _renameat2(src_dir_fd, tmp_base, disp_dir_fd, disp_name, _RENAME_NOREPLACE)
+            os.fsync(disp_dir_fd)
+            os.fsync(src_dir_fd)
+            return disp_name
+        except OSError as e:
+            if e.errno == errno.EEXIST:
+                continue
+            raise
+    raise RuntimeError(f"could not allocate unique displaced entry for {target_base}")
+
+
+def _prune_displaced_dir(disp_dir_fd, disp_dir_path, max_age_seconds=DISPLACED_PRUNE_AGE_SECONDS):
+    """Best-effort cleanup of aged, unmodified, non-open-for-write entries in
+    `disp_dir_path`. Any file that was written to after displacement (digest
+    mismatch) or is currently open for writing is never deleted."""
+    cutoff = time.time() - max_age_seconds
+    try:
+        names = os.listdir(disp_dir_fd)
+    except OSError:
+        return
+    for name in names:
+        if not name.endswith(".displaced"):
+            continue
+        parts = name.rsplit(".", 2)
+        if len(parts) != 3 or not _SHA256_HEX_RE.match(parts[1]):
+            continue
+        expected_sha = parts[1]
+        try:
+            lst = os.lstat(name, dir_fd=disp_dir_fd)
+        except OSError:
+            continue
+        if not stat.S_ISREG(lst.st_mode) or lst.st_mtime >= cutoff or lst.st_size > MAX_CONFIG_BYTES:
+            continue
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=disp_dir_fd)
+        except OSError:
+            continue
+        old_sigio = None
+        lease_held = False
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_mtime >= cutoff:
+                continue
+            try:
+                old_sigio = signal.signal(signal.SIGIO, signal.SIG_IGN)
+            except ValueError:
+                old_sigio = None
+            fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            lease_held = True
+            if (
+                _verify_fd_sha256_bounded(fd, st.st_size, expected_sha)
+                and fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_RDLCK
+            ):
+                os.unlink(name, dir_fd=disp_dir_fd)
+        except OSError:
+            continue
+        finally:
+            if lease_held:
+                try:
+                    fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                except OSError:
+                    pass
+            os.close(fd)
+            if old_sigio is not None:
+                try:
+                    signal.signal(signal.SIGIO, old_sigio)
+                except ValueError:
+                    pass
+
+
+def _rollback_displaced_entry(
+    src_dir_fd, src_base, src_dir_path, dir_fd, target_base, target, staged_identity
+):
+    """Roll back a displaced file at `(src_dir_fd, src_base)` onto
+    `(dir_fd, target_base)` while preserving any concurrent editor saves.
+    Returns None on clean rollback, or the preserved recovery filename string
+    when a concurrent save prevented a clean swap-back."""
+    try:
+        disp_lstat_key = _lstat_key(os.lstat(src_base, dir_fd=src_dir_fd))
+    except OSError:
+        disp_lstat_key = None
+
+    if _is_regular_identity_at(target_base, dir_fd, staged_identity):
+        _renameat2(src_dir_fd, src_base, dir_fd, target_base, _RENAME_EXCHANGE)
+        if _is_regular_identity_at(src_base, src_dir_fd, staged_identity):
+            os.unlink(src_base, dir_fd=src_dir_fd)
+            os.fsync(dir_fd)
+            if src_dir_fd != dir_fd:
+                os.fsync(src_dir_fd)
+            return None
+        try:
+            cur_live_key = _lstat_key(os.lstat(target_base, dir_fd=dir_fd))
+        except OSError:
+            cur_live_key = None
+        if disp_lstat_key is not None and cur_live_key == disp_lstat_key:
+            _renameat2(src_dir_fd, src_base, dir_fd, target_base, _RENAME_EXCHANGE)
+        return _preserve_displaced_file(
+            dir_fd, src_base, target, src_dir_fd=src_dir_fd, src_dir_path=src_dir_path
+        )
+
+    return _preserve_displaced_file(
+        dir_fd, src_base, target, src_dir_fd=src_dir_fd, src_dir_path=src_dir_path
+    )
 
 
 def _verify_fd_sha256_bounded(fd, expected_size, expected_sha256):
@@ -993,13 +1177,15 @@ def _verify_displaced_fd(name, dir_fd, expected, expected_sha256, lease_fd=None,
 
 def _atomic_unlink_if_matches(target, expected):
     """Atomically isolate `target` via RENAME_NOREPLACE while holding an
-    F_RDLCK lease proving no other process has the inode open for writing, and
-    unlink it only if the isolated inode still matches `expected` + SHA-256
-    with an unbroken lease. If another process edited, opened for writing, or
-    replaced `target`, restore it in place (or preserve it at a reported
-    recovery filename) and raise ConcurrentEditError."""
+    F_RDLCK lease proving no other process has the inode open for writing,
+    verify it matches `expected` + SHA-256, and quarantine it into the private
+    displaced directory (preserving link count >= 1 rather than unlinking
+    immediately). Re-checks F_GETLEASE after quarantine and BEFORE releasing
+    the lease so any in-flight open that requested a lease break during the
+    move triggers rollback back onto the live path."""
     target = Path(target).resolve()
     dir_fd = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY)
+    disp_dir_fd = None
     try:
         target_base = target.name
         try:
@@ -1007,6 +1193,8 @@ def _atomic_unlink_if_matches(target, expected):
         except FileNotFoundError:
             return
         expected_sha256 = _EXPECTED_SHA256_BY_IDENT.get(expected)
+        disp_dir_fd, disp_dir_path = _open_displaced_dir(target.parent, dir_fd)
+        quarantined_ok = False
         with _acquire_read_lease(target_base, dir_fd, expected, expected_sha256, target) as (orig_fd, orig_st):
             tmp_base = f".{target_base}.unlink.{os.getpid()}.{time.time_ns()}"
             try:
@@ -1023,23 +1211,50 @@ def _atomic_unlink_if_matches(target, expected):
                 lease_fd=orig_fd,
                 expected_ino=orig_st.st_ino,
             ):
-                os.unlink(tmp_base, dir_fd=dir_fd)
-                os.fsync(dir_fd)
-                return
-            # Mismatch or writer opened the file: restore BEFORE releasing lease.
-            try:
-                _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_NOREPLACE)
-                os.fsync(dir_fd)
-            except OSError:
-                recovery_path = _preserve_displaced_file(dir_fd, tmp_base, target)
-                raise ConcurrentEditError(
-                    f"refusing to unlink {target}: it changed concurrently before restore; "
-                    f"displaced revision preserved at {recovery_path}"
+                disp_name = _quarantine_displaced_inode(
+                    dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256
                 )
-            raise ConcurrentEditError(
-                f"refusing to unlink {target}: it changed concurrently before restore"
-            )
+                # Post-quarantine lease check while F_RDLCK is STILL held and
+                # orig_inode still has link count 1 at (disp_dir_fd, disp_name).
+                if fcntl.fcntl(orig_fd, fcntl.F_GETLEASE) == fcntl.F_RDLCK:
+                    quarantined_ok = True
+                else:
+                    # In-flight open requested a lease break during quarantine:
+                    # restore orig_inode to target_base BEFORE releasing F_UNLCK.
+                    try:
+                        _renameat2(disp_dir_fd, disp_name, dir_fd, target_base, _RENAME_NOREPLACE)
+                        os.fsync(dir_fd)
+                        os.fsync(disp_dir_fd)
+                    except OSError:
+                        recovery_path = _preserve_displaced_file(
+                            dir_fd, disp_name, target, src_dir_fd=disp_dir_fd, src_dir_path=disp_dir_path
+                        )
+                        raise ConcurrentEditError(
+                            f"refusing to unlink {target}: another process opened it for writing; "
+                            f"displaced revision preserved at {recovery_path}"
+                        )
+                    raise ConcurrentEditError(
+                        f"refusing to unlink {target}: another process opened it for writing before restore"
+                    )
+            else:
+                # Mismatch or writer opened the file: restore BEFORE releasing lease.
+                try:
+                    _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_NOREPLACE)
+                    os.fsync(dir_fd)
+                except OSError:
+                    recovery_path = _preserve_displaced_file(dir_fd, tmp_base, target)
+                    raise ConcurrentEditError(
+                        f"refusing to unlink {target}: it changed concurrently before restore; "
+                        f"displaced revision preserved at {recovery_path}"
+                    )
+                raise ConcurrentEditError(
+                    f"refusing to unlink {target}: it changed concurrently before restore"
+                )
+        if quarantined_ok:
+            _prune_displaced_dir(disp_dir_fd, disp_dir_path)
     finally:
+        if disp_dir_fd is not None:
+            os.close(disp_dir_fd)
         os.close(dir_fd)
 
 
@@ -1124,75 +1339,85 @@ def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
                 os.fsync(dir_fd)
             else:
                 expected_sha256 = _EXPECTED_SHA256_BY_IDENT.get(expected)
-                with _acquire_read_lease(
-                    target_base, dir_fd, expected, expected_sha256, target
-                ) as (orig_fd, orig_st):
-                    # Atomic swap while holding F_RDLCK lease on orig_fd:
-                    # displaced inode moves to tmp_base intact.
-                    try:
-                        _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_EXCHANGE)
-                    except OSError as e:
-                        if e.errno == errno.ENOENT:
-                            raise ConcurrentEditError(
-                                f"refusing to replace {target}: it was removed before replacement"
-                            ) from e
-                        raise
-                    swapped_user_in_tmp = True
-
-                    if _verify_displaced_fd(
-                        tmp_base,
-                        dir_fd,
-                        expected,
-                        expected_sha256,
-                        lease_fd=orig_fd,
-                        expected_ino=orig_st.st_ino,
-                    ):
-                        # Unlink old inode WHILE F_RDLCK lease is still held
-                        # so no open writer can be holding it.
-                        os.unlink(tmp_base, dir_fd=dir_fd)
-                        swapped_user_in_tmp = False
-                        tmp_present = False
-                        os.fsync(dir_fd)
-                    else:
-                        # A concurrent save or open-for-write landed before/during
-                        # swap. Roll back BEFORE releasing orig_fd's lease so any
-                        # paused writer unblocks onto the live target path.
+                disp_dir_fd, disp_dir_path = _open_displaced_dir(target.parent, dir_fd)
+                try:
+                    with _acquire_read_lease(
+                        target_base, dir_fd, expected, expected_sha256, target
+                    ) as (orig_fd, orig_st):
+                        # Atomic swap while holding F_RDLCK lease on orig_fd:
+                        # displaced inode moves to tmp_base intact.
                         try:
-                            disp_lstat_key = _lstat_key(os.lstat(tmp_base, dir_fd=dir_fd))
-                        except OSError:
-                            disp_lstat_key = None
-
-                        if _is_regular_identity_at(target_base, dir_fd, staged_identity):
                             _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_EXCHANGE)
-                            if _is_regular_identity_at(tmp_base, dir_fd, staged_identity):
-                                os.unlink(tmp_base, dir_fd=dir_fd)
-                                swapped_user_in_tmp = False
-                                tmp_present = False
-                                os.fsync(dir_fd)
+                        except OSError as e:
+                            if e.errno == errno.ENOENT:
                                 raise ConcurrentEditError(
-                                    f"refusing to replace {target}: it changed concurrently before replacement"
+                                    f"refusing to replace {target}: it was removed before replacement"
+                                ) from e
+                            raise
+                        swapped_user_in_tmp = True
+
+                        if _verify_displaced_fd(
+                            tmp_base,
+                            dir_fd,
+                            expected,
+                            expected_sha256,
+                            lease_fd=orig_fd,
+                            expected_ino=orig_st.st_ino,
+                        ):
+                            # Never unlink orig_inode immediately: quarantine it
+                            # (keeping link count 1) and re-check F_GETLEASE
+                            # BEFORE releasing F_RDLCK so any in-flight open
+                            # requesting a lease break in the gap is rolled back
+                            # cleanly onto the live target path.
+                            disp_name = _quarantine_displaced_inode(
+                                dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256
+                            )
+                            swapped_user_in_tmp = False
+                            tmp_present = False
+                            if fcntl.fcntl(orig_fd, fcntl.F_GETLEASE) != fcntl.F_RDLCK:
+                                recovery_path = _rollback_displaced_entry(
+                                    disp_dir_fd,
+                                    disp_name,
+                                    disp_dir_path,
+                                    dir_fd,
+                                    target_base,
+                                    target,
+                                    staged_identity,
                                 )
-                            try:
-                                cur_live_key = _lstat_key(os.lstat(target_base, dir_fd=dir_fd))
-                            except OSError:
-                                cur_live_key = None
-                            if disp_lstat_key is not None and cur_live_key == disp_lstat_key:
-                                _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_EXCHANGE)
-                            recovery_path = _preserve_displaced_file(dir_fd, tmp_base, target)
-                            swapped_user_in_tmp = False
-                            tmp_present = False
-                            raise ConcurrentEditError(
-                                f"refusing to replace {target}: concurrent saves occurred during rollback; "
-                                f"displaced revision preserved at {recovery_path}"
-                            )
+                                if recovery_path is not None:
+                                    raise ConcurrentEditError(
+                                        f"refusing to replace {target}: another process opened it for writing; "
+                                        f"displaced revision preserved at {recovery_path}"
+                                    )
+                                raise ConcurrentEditError(
+                                    f"refusing to replace {target}: another process opened it for writing during replacement"
+                                )
                         else:
-                            recovery_path = _preserve_displaced_file(dir_fd, tmp_base, target)
+                            # A concurrent save or open-for-write landed before/during
+                            # swap. Roll back BEFORE releasing orig_fd's lease so any
+                            # paused writer unblocks onto the live target path.
+                            recovery_path = _rollback_displaced_entry(
+                                dir_fd,
+                                tmp_base,
+                                target.parent,
+                                dir_fd,
+                                target_base,
+                                target,
+                                staged_identity,
+                            )
                             swapped_user_in_tmp = False
                             tmp_present = False
+                            if recovery_path is not None:
+                                raise ConcurrentEditError(
+                                    f"refusing to replace {target}: concurrent saves occurred during rollback; "
+                                    f"displaced revision preserved at {recovery_path}"
+                                )
                             raise ConcurrentEditError(
-                                f"refusing to replace {target}: it changed concurrently before replacement; "
-                                f"displaced revision preserved at {recovery_path}"
+                                f"refusing to replace {target}: it changed concurrently before replacement"
                             )
+                    _prune_displaced_dir(disp_dir_fd, disp_dir_path)
+                finally:
+                    os.close(disp_dir_fd)
         except BaseException:
             if tmp_present and not swapped_user_in_tmp:
                 try:

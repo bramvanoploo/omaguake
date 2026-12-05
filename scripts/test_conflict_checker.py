@@ -1765,8 +1765,10 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
             self.assertEqual(events[idx - 1][0], "fsync", f"missing pre-replace fsync at {events[:idx+1]}")
             self.assertEqual(events[idx + 1][0], "fsync", f"missing post-replace dir fsync at {events[idx:]}")
         self.assertEqual(events[bindings_idx - 1][0], "fsync")
-        self.assertEqual(events[bindings_idx + 1][0], "unlink")
+        self.assertEqual(events[bindings_idx + 1][0], "renameat2")
+        self.assertEqual(events[bindings_idx + 1][2], cc._RENAME_NOREPLACE)
         self.assertEqual(events[bindings_idx + 2][0], "fsync")
+        self.assertEqual(events[bindings_idx + 3][0], "fsync")
         unlink_idx = next(i for i, ev in enumerate(events) if ev == ("unlink", "pending-restore.json"))
         self.assertEqual(events[unlink_idx + 1][0], "fsync")
 
@@ -2164,6 +2166,128 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
 
         self.assertTrue(created.exists())
         self.assertEqual(created.read_text(), "kept-by-editor\n")
+
+    def test_lease_break_between_verification_and_quarantine_rolls_back_onto_live_file(self):
+        # Regression for #7436634351: an in-flight writer requests a lease break
+        # AFTER _verify_displaced_fd returned True and BEFORE disposing of
+        # tmp_base. Because orig_inode is quarantined (st_nlink stays 1) rather
+        # than unlinked, post-quarantine F_GETLEASE detects the break and rolls
+        # orig_inode right back onto the live path BEFORE F_UNLCK unblocks the writer.
+        target = self.hypr / "gap_break.lua"
+        target.write_text("original\n")
+        _, expected = cc.read_stable(target)
+        real_quarantine = cc._quarantine_displaced_inode
+        child_holder = {}
+
+        def break_lease_after_verification(src_dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256):
+            disp_name = real_quarantine(src_dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256)
+            if "proc" not in child_holder:
+                # Open the exact quarantined orig_inode O_RDWR in a child process
+                # to simulate an in-flight open reaching break_lease() in the gap.
+                disp_path = str(self.state_dir / "displaced" / disp_name)
+                child_script = (
+                    "import os, sys; sys.stdout.write('go\\n'); sys.stdout.flush(); "
+                    f"fd = os.open({disp_path!r}, os.O_RDWR); "
+                    "os.ftruncate(fd, 0); os.lseek(fd, 0, os.SEEK_SET); "
+                    "os.write(fd, b'saved-in-gap\\n'); os.close(fd)"
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", child_script],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+                child_holder["proc"] = proc
+                self.assertEqual(proc.stdout.readline().strip(), "go")
+                time.sleep(0.08)
+            return disp_name
+
+        try:
+            with mock.patch.object(cc, "_quarantine_displaced_inode", side_effect=break_lease_after_verification):
+                with self.assertRaises(cc.ConcurrentEditError):
+                    cc.atomic_write(target, "staged\n", expected)
+        finally:
+            if "proc" in child_holder:
+                proc = child_holder["proc"]
+                proc.wait(timeout=3.0)
+                if proc.stdout:
+                    proc.stdout.close()
+
+        self.assertEqual(child_holder["proc"].returncode, 0)
+        self.assertEqual(target.read_text(), "saved-in-gap\n")
+        self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
+
+    def test_atomic_unlink_lease_break_between_verification_and_quarantine_rolls_back(self):
+        created = self.hypr / "unlink_gap_break.lua"
+        created.write_text("plugin-created\n")
+        _, expected = cc.read_stable(created)
+        real_quarantine = cc._quarantine_displaced_inode
+        child_holder = {}
+
+        def break_lease_after_verification(src_dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256):
+            disp_name = real_quarantine(src_dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256)
+            if "proc" not in child_holder:
+                disp_path = str(self.state_dir / "displaced" / disp_name)
+                child_script = (
+                    "import os, sys; sys.stdout.write('go\\n'); sys.stdout.flush(); "
+                    f"fd = os.open({disp_path!r}, os.O_RDWR); "
+                    "os.ftruncate(fd, 0); os.lseek(fd, 0, os.SEEK_SET); "
+                    "os.write(fd, b'saved-in-unlink-gap\\n'); os.close(fd)"
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", child_script],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+                child_holder["proc"] = proc
+                self.assertEqual(proc.stdout.readline().strip(), "go")
+                time.sleep(0.08)
+            return disp_name
+
+        try:
+            with mock.patch.object(cc, "_quarantine_displaced_inode", side_effect=break_lease_after_verification):
+                with self.assertRaises(cc.ConcurrentEditError):
+                    cc._atomic_unlink_if_matches(created, expected)
+        finally:
+            if "proc" in child_holder:
+                proc = child_holder["proc"]
+                proc.wait(timeout=3.0)
+                if proc.stdout:
+                    proc.stdout.close()
+
+        self.assertEqual(child_holder["proc"].returncode, 0)
+        self.assertTrue(created.exists())
+        self.assertEqual(created.read_text(), "saved-in-unlink-gap\n")
+
+    def test_prune_displaced_dir_keeps_modified_or_open_entries_and_prunes_aged_unmodified(self):
+        disp_dir = self.state_dir / "displaced"
+        disp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        old_time = time.time() - 600
+
+        def make_entry(prefix, text, mtime, write_after=None):
+            sha = cc._sha256_text(text)
+            p = disp_dir / f"{prefix}.123.1.{sha}.displaced"
+            p.write_text(text if write_after is None else write_after)
+            os.utime(p, (mtime, mtime))
+            return p
+
+        aged_clean = make_entry("aged_clean", "clean\n", old_time)
+        fresh_clean = make_entry("fresh_clean", "fresh\n", time.time())
+        aged_modified = make_entry("aged_mod", "orig\n", old_time, write_after="late-editor-save\n")
+        aged_open = make_entry("aged_open", "open\n", old_time)
+
+        disp_fd = os.open(str(disp_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        open_wfd = os.open(str(aged_open), os.O_RDWR)
+        try:
+            cc._prune_displaced_dir(disp_fd, disp_dir, max_age_seconds=300)
+        finally:
+            os.close(open_wfd)
+            os.close(disp_fd)
+
+        self.assertFalse(aged_clean.exists())
+        self.assertTrue(fresh_clean.exists())
+        self.assertTrue(aged_modified.exists())
+        self.assertEqual(aged_modified.read_text(), "late-editor-save\n")
+        self.assertTrue(aged_open.exists())
 
 
 if __name__ == "__main__":
