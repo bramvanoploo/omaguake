@@ -935,12 +935,14 @@ def _open_displaced_dir(target_parent, dir_fd):
 def _quarantine_displaced_inode(src_dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256):
     """Atomically move `(src_dir_fd, tmp_base)` into `disp_dir_fd` via
     RENAME_NOREPLACE so its link count stays 1 (never unlinked while an
-    in-flight open could still resume on it), and fsync both directories."""
+    in-flight open could still resume on it), embedding the quarantine epoch
+    timestamp and expected SHA-256 in the filename, and fsync both dirs."""
     sha_tag = expected_sha256 if (expected_sha256 and _SHA256_HEX_RE.match(expected_sha256)) else "none"
     prefix = target_base[:80]
     for n in range(1000):
         suffix = "" if n == 0 else f".{n}"
-        disp_name = f"{prefix}.{time.time_ns()}.{os.getpid()}{suffix}.{sha_tag}.displaced"
+        quarantine_sec = int(time.time())
+        disp_name = f"{prefix}.{time.time_ns()}.{os.getpid()}{suffix}.{quarantine_sec}.{sha_tag}.displaced"
         try:
             _renameat2(src_dir_fd, tmp_base, disp_dir_fd, disp_name, _RENAME_NOREPLACE)
             os.fsync(disp_dir_fd)
@@ -953,27 +955,38 @@ def _quarantine_displaced_inode(src_dir_fd, tmp_base, disp_dir_fd, target_base, 
     raise RuntimeError(f"could not allocate unique displaced entry for {target_base}")
 
 
-def _prune_displaced_dir(disp_dir_fd, disp_dir_path, max_age_seconds=DISPLACED_PRUNE_AGE_SECONDS):
+def _prune_displaced_dir(
+    disp_dir_fd,
+    disp_dir_path,
+    max_age_seconds=DISPLACED_PRUNE_AGE_SECONDS,
+    skip_name=None,
+):
     """Best-effort cleanup of aged, unmodified, non-open-for-write entries in
-    `disp_dir_path`. Any file that was written to after displacement (digest
-    mismatch) or is currently open for writing is never deleted."""
+    `disp_dir_path`. Measures the grace period from the quarantine timestamp
+    embedded in the filename (never from an old config's pre-existing mtime),
+    and also refuses to prune any file whose mtime is recent, whose content
+    changed after displacement (digest mismatch), or that is open for writing."""
     cutoff = time.time() - max_age_seconds
     try:
         names = os.listdir(disp_dir_fd)
     except OSError:
         return
+    unlinked_any = False
     for name in names:
-        if not name.endswith(".displaced"):
+        if not name.endswith(".displaced") or (skip_name is not None and name == skip_name):
             continue
-        parts = name.rsplit(".", 2)
-        if len(parts) != 3 or not _SHA256_HEX_RE.match(parts[1]):
+        parts = name.rsplit(".", 3)
+        if len(parts) != 4 or not parts[1].isdigit() or not _SHA256_HEX_RE.match(parts[2]):
             continue
-        expected_sha = parts[1]
+        quarantine_sec = int(parts[1])
+        expected_sha = parts[2]
+        if quarantine_sec > cutoff:
+            continue
         try:
             lst = os.lstat(name, dir_fd=disp_dir_fd)
         except OSError:
             continue
-        if not stat.S_ISREG(lst.st_mode) or lst.st_mtime >= cutoff or lst.st_size > MAX_CONFIG_BYTES:
+        if not stat.S_ISREG(lst.st_mode) or lst.st_mtime > cutoff or lst.st_size > MAX_CONFIG_BYTES:
             continue
         try:
             fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=disp_dir_fd)
@@ -983,7 +996,7 @@ def _prune_displaced_dir(disp_dir_fd, disp_dir_path, max_age_seconds=DISPLACED_P
         lease_held = False
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_mtime >= cutoff:
+            if not stat.S_ISREG(st.st_mode) or st.st_mtime > cutoff:
                 continue
             try:
                 old_sigio = signal.signal(signal.SIGIO, signal.SIG_IGN)
@@ -996,6 +1009,7 @@ def _prune_displaced_dir(disp_dir_fd, disp_dir_path, max_age_seconds=DISPLACED_P
                 and fcntl.fcntl(fd, fcntl.F_GETLEASE) == fcntl.F_RDLCK
             ):
                 os.unlink(name, dir_fd=disp_dir_fd)
+                unlinked_any = True
         except OSError:
             continue
         finally:
@@ -1010,6 +1024,11 @@ def _prune_displaced_dir(disp_dir_fd, disp_dir_path, max_age_seconds=DISPLACED_P
                     signal.signal(signal.SIGIO, old_sigio)
                 except ValueError:
                     pass
+    if unlinked_any:
+        try:
+            os.fsync(disp_dir_fd)
+        except OSError:
+            pass
 
 
 def _rollback_displaced_entry(
@@ -1195,6 +1214,7 @@ def _atomic_unlink_if_matches(target, expected):
         expected_sha256 = _EXPECTED_SHA256_BY_IDENT.get(expected)
         disp_dir_fd, disp_dir_path = _open_displaced_dir(target.parent, dir_fd)
         quarantined_ok = False
+        quarantined_name = None
         with _acquire_read_lease(target_base, dir_fd, expected, expected_sha256, target) as (orig_fd, orig_st):
             tmp_base = f".{target_base}.unlink.{os.getpid()}.{time.time_ns()}"
             try:
@@ -1218,6 +1238,7 @@ def _atomic_unlink_if_matches(target, expected):
                 # orig_inode still has link count 1 at (disp_dir_fd, disp_name).
                 if fcntl.fcntl(orig_fd, fcntl.F_GETLEASE) == fcntl.F_RDLCK:
                     quarantined_ok = True
+                    quarantined_name = disp_name
                 else:
                     # In-flight open requested a lease break during quarantine:
                     # restore orig_inode to target_base BEFORE releasing F_UNLCK.
@@ -1251,7 +1272,7 @@ def _atomic_unlink_if_matches(target, expected):
                     f"refusing to unlink {target}: it changed concurrently before restore"
                 )
         if quarantined_ok:
-            _prune_displaced_dir(disp_dir_fd, disp_dir_path)
+            _prune_displaced_dir(disp_dir_fd, disp_dir_path, skip_name=quarantined_name)
     finally:
         if disp_dir_fd is not None:
             os.close(disp_dir_fd)
@@ -1340,6 +1361,7 @@ def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
             else:
                 expected_sha256 = _EXPECTED_SHA256_BY_IDENT.get(expected)
                 disp_dir_fd, disp_dir_path = _open_displaced_dir(target.parent, dir_fd)
+                quarantined_name = None
                 try:
                     with _acquire_read_lease(
                         target_base, dir_fd, expected, expected_sha256, target
@@ -1372,6 +1394,7 @@ def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
                             disp_name = _quarantine_displaced_inode(
                                 dir_fd, tmp_base, disp_dir_fd, target_base, expected_sha256
                             )
+                            quarantined_name = disp_name
                             swapped_user_in_tmp = False
                             tmp_present = False
                             if fcntl.fcntl(orig_fd, fcntl.F_GETLEASE) != fcntl.F_RDLCK:
@@ -1415,7 +1438,7 @@ def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
                             raise ConcurrentEditError(
                                 f"refusing to replace {target}: it changed concurrently before replacement"
                             )
-                    _prune_displaced_dir(disp_dir_fd, disp_dir_path)
+                    _prune_displaced_dir(disp_dir_fd, disp_dir_path, skip_name=quarantined_name)
                 finally:
                     os.close(disp_dir_fd)
         except BaseException:

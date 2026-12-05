@@ -2261,19 +2261,21 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
     def test_prune_displaced_dir_keeps_modified_or_open_entries_and_prunes_aged_unmodified(self):
         disp_dir = self.state_dir / "displaced"
         disp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        old_time = time.time() - 600
+        old_time = int(time.time()) - 600
+        now_sec = int(time.time())
 
-        def make_entry(prefix, text, mtime, write_after=None):
+        def make_entry(prefix, text, quarantine_sec, mtime, write_after=None):
             sha = cc._sha256_text(text)
-            p = disp_dir / f"{prefix}.123.1.{sha}.displaced"
+            p = disp_dir / f"{prefix}.123.1.{quarantine_sec}.{sha}.displaced"
             p.write_text(text if write_after is None else write_after)
             os.utime(p, (mtime, mtime))
             return p
 
-        aged_clean = make_entry("aged_clean", "clean\n", old_time)
-        fresh_clean = make_entry("fresh_clean", "fresh\n", time.time())
-        aged_modified = make_entry("aged_mod", "orig\n", old_time, write_after="late-editor-save\n")
-        aged_open = make_entry("aged_open", "open\n", old_time)
+        aged_clean = make_entry("aged_clean", "clean\n", old_time, old_time)
+        # Long-unchanged config (old mtime) quarantined just now must survive!
+        old_mtime_fresh_quarantine = make_entry("old_mtime_fresh_q", "ancient\n", now_sec, old_time - 86400)
+        aged_modified = make_entry("aged_mod", "orig\n", old_time, old_time, write_after="late-editor-save\n")
+        aged_open = make_entry("aged_open", "open\n", old_time, old_time)
 
         disp_fd = os.open(str(disp_dir), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         open_wfd = os.open(str(aged_open), os.O_RDWR)
@@ -2284,10 +2286,37 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
             os.close(disp_fd)
 
         self.assertFalse(aged_clean.exists())
-        self.assertTrue(fresh_clean.exists())
+        self.assertTrue(old_mtime_fresh_quarantine.exists())
         self.assertTrue(aged_modified.exists())
         self.assertEqual(aged_modified.read_text(), "late-editor-save\n")
         self.assertTrue(aged_open.exists())
+
+    def test_long_unchanged_config_survives_same_operation_quarantine_and_prune(self):
+        # Regression for #7436837627: a config file whose mtime is months old
+        # must NOT be pruned during the same atomic_write / _atomic_unlink_if_matches
+        # operation that quarantined it.
+        old_cfg = self.hypr / "ancient.lua"
+        old_cfg.write_text("unchanged-for-months\n")
+        ancient_ts = time.time() - 86400 * 180
+        os.utime(old_cfg, (ancient_ts, ancient_ts))
+        _, expected = cc.read_stable(old_cfg)
+
+        cc.atomic_write(old_cfg, "updated\n", expected)
+        disp_dir = self.state_dir / "displaced"
+        kept = [p for p in disp_dir.iterdir() if p.name.startswith("ancient.lua.") and p.name.endswith(".displaced")]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].read_text(), "unchanged-for-months\n")
+
+        # Same guarantee for _atomic_unlink_if_matches on an ancient file.
+        old_created = self.hypr / "ancient_created.lua"
+        old_created.write_text("created-months-ago\n")
+        os.utime(old_created, (ancient_ts, ancient_ts))
+        _, exp_created = cc.read_stable(old_created)
+        cc._atomic_unlink_if_matches(old_created, exp_created)
+        self.assertFalse(old_created.exists())
+        kept_un = [p for p in disp_dir.iterdir() if p.name.startswith("ancient_created.lua.") and p.name.endswith(".displaced")]
+        self.assertEqual(len(kept_un), 1)
+        self.assertEqual(kept_un[0].read_text(), "created-months-ago\n")
 
 
 if __name__ == "__main__":
