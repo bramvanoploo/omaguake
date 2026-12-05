@@ -61,6 +61,7 @@ PanelWindow {
   property string suggestedKeyConflictMessage: ""
   property bool suggestedGestureConflict: false
   property string suggestedGestureConflictMessage: ""
+  property var suggestedGestureRewriteFiles: []
   property var keySuggestions: []
 
   // Interactive Record Key Dialog state
@@ -122,6 +123,7 @@ PanelWindow {
   property int candidateGestureFingers: 3
   property bool customGestureConflict: false
   property string customGestureConflictMessage: ""
+  property var customGestureRewriteFiles: []
 
   // Vertical tab bar (Panel / Input / General / About)
   property string settingsTab: "panel"
@@ -260,6 +262,7 @@ PanelWindow {
     if (!configManager) return
     customGestureConflict = false
     customGestureConflictMessage = ""
+    customGestureRewriteFiles = []
     gestureCheckProc.command = [configManager.conflictCheckerScript, "check-gesture", String(fingers)]
     gestureCheckProc.running = true
   }
@@ -313,7 +316,7 @@ PanelWindow {
   function _runApplyCommand(params, isRetry) {
     if (!configManager) return
     root.isApplying = true
-    applyProc.command = [
+    var cmd = [
       configManager.conflictCheckerScript,
       "apply",
       params.chord,
@@ -323,6 +326,10 @@ PanelWindow {
       params.disableGestures ? "1" : "0",
       isRetry ? "1" : "0"
     ]
+    if (params.disableGestures && Array.isArray(params.approvedGestureFiles)) {
+      cmd.push(JSON.stringify(params.approvedGestureFiles))
+    }
+    applyProc.command = cmd
     applyProc.running = true
   }
 
@@ -337,14 +344,15 @@ PanelWindow {
       gesturesEnabled: gesturesEnabled,
       gestureFingers: gestureFingers,
       unbindKey: !!unbindKey,
-      disableGestures: false
+      disableGestures: false,
+      approvedGestureFiles: null
     }
     lastApplyParams = params
     currentKeybinding = chord
     _runApplyCommand(params, false)
   }
 
-  function applyGesturesDirectly(enabled, fingers, disableGestures) {
+  function applyGesturesDirectly(enabled, fingers, disableGestures, approvedFiles) {
     if (!configManager || root.isApplying) return
     prevKeybinding = currentKeybinding
     prevGesturesEnabled = gesturesEnabled
@@ -355,7 +363,8 @@ PanelWindow {
       gesturesEnabled: !!enabled,
       gestureFingers: fingers,
       unbindKey: false,
-      disableGestures: !!disableGestures
+      disableGestures: !!disableGestures,
+      approvedGestureFiles: (disableGestures && Array.isArray(approvedFiles)) ? approvedFiles : null
     }
     lastApplyParams = params
     gesturesEnabled = !!enabled
@@ -663,6 +672,7 @@ PanelWindow {
                 root.suggestedKeyConflictMessage = s.suggested_key_conflict_message || ""
                 root.suggestedGestureConflict = s.suggested_gesture_conflict === true
                 root.suggestedGestureConflictMessage = s.suggested_gesture_conflict_message || ""
+                root.suggestedGestureRewriteFiles = s.suggested_gesture_rewrite_files || []
                 root.keySuggestions = s.key_suggestions || []
                 // applied_key can be "" when the bindings.lua parse finds no own
                 // bind - keep the configured value instead of blanking the UI.
@@ -705,9 +715,11 @@ PanelWindow {
                 var res = JSON.parse(text)
                 root.customGestureConflict = res.conflict === true
                 root.customGestureConflictMessage = res.message || ""
+                root.customGestureRewriteFiles = res.rewrite_files || []
               } catch (e) {
                 root.customGestureConflict = false
                 root.customGestureConflictMessage = ""
+                root.customGestureRewriteFiles = []
               }
             }
           }
@@ -776,10 +788,17 @@ PanelWindow {
                 root.suggestedKeyConflict = true
                 root.suggestedKeyConflictMessage = res.error || root.tr("apply_tool_failed")
                 root.keyConflictDialogOpen = true
-              } else if (res.conflict_type === "gesture" && p && p.gesturesEnabled && p.gestureFingers === 3 && !p.disableGestures) {
+              } else if (res.conflict_type === "gesture" && p && p.gesturesEnabled && p.gestureFingers === 3) {
                 root.suggestedGestureConflict = true
                 root.suggestedGestureConflictMessage = res.error || root.tr("apply_tool_failed")
+                root.suggestedGestureRewriteFiles = res.rewrite_files || []
                 root.gestureConflictDialogOpen = true
+              } else if (res.conflict_type === "gesture" && p && p.gesturesEnabled) {
+                root.candidateGestureFingers = p.gestureFingers
+                root.customGestureConflict = true
+                root.customGestureConflictMessage = res.error || root.tr("apply_tool_failed")
+                root.customGestureRewriteFiles = res.rewrite_files || []
+                root.customGesturesDialogOpen = true
               } else {
                 root.applyResultPartial = false
                 root.applyResultCanRetry = !!root.lastApplyParams
@@ -2144,7 +2163,7 @@ PanelWindow {
                 fontSize: Style.font.body
                 tooltipText: root.tr("tip_disable_gesture_assign", { fingers: root.candidateGestureFingers })
                 onClicked: {
-                  root.applyGesturesDirectly(true, root.candidateGestureFingers, true)
+                  root.applyGesturesDirectly(true, root.candidateGestureFingers, true, root.customGestureRewriteFiles)
                   root.customGesturesDialogOpen = false
                 }
               }
@@ -2251,7 +2270,7 @@ PanelWindow {
           tooltipText: root.tr("tip_conflict_replace_gestures")
           onClicked: {
             root.gestureConflictDialogOpen = false
-            root.applyGesturesDirectly(true, 3, true)
+            root.applyGesturesDirectly(true, 3, true, root.suggestedGestureRewriteFiles)
           }
         }
 

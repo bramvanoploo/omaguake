@@ -67,18 +67,19 @@ omarchy plugin add https://github.com/bramvanoploo/omaguake.git --enable
 
 ## Uninstall
 
-1. Remove the plugin
+1. Clean up Hyprland bindings and restore any user gestures that were disabled by OmaGuake (before removing the plugin directory)
+
+```bash
+python3 ~/.config/omarchy/plugins/bramvanoploo.omaguake/scripts/conflict-checker.py uninstall
+```
+
+2. Remove the plugin
 
 ```bash
 omarchy plugin remove bramvanoploo.omaguake
 ```
 
-2. Remove the custom bindings from `~/.config/hypr/bindings.lua`
-```lua
--- BEGIN bramvanoploo.omaguake
-....
--- END bramvanoploo.omaguake
-```
+If you already removed the plugin directory without running step 1, remove the `-- BEGIN bramvanoploo.omaguake ... -- END bramvanoploo.omaguake` block from `~/.config/hypr/bindings.lua` and uncomment any `-- Disabled by OmaGuake (replaced with OmaGuake gesture)` lines in your active Hyprland config files, then run `hyprctl reload`.
 
 ## Configuration
 

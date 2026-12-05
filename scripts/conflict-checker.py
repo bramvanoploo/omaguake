@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import base64
 import copy
+import glob
 import hashlib
 import sys
 import os
@@ -271,32 +272,172 @@ def extract_gesture_action_description(block):
         return m_act.group(1).strip()
     return ""
 
+def _is_active_config_name(name):
+    """Return True if filename is an active .lua/.conf config (not backup/temp)."""
+    if not (name.endswith(".lua") or name.endswith(".conf")):
+        return False
+    return (
+        not any(name.endswith(ext) for ext in [".bak", ".tmp", ".old", "~"])
+        and "bak" not in name
+        and ".tmp." not in name
+    )
+
+
+_LUA_COMMENT_RE = re.compile(
+    r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')|--\[(=*)\[.*?\]\2\]|--[^\n]*',
+    re.DOTALL,
+)
+
+
+def _strip_lua_comments(text):
+    """Strip Lua comments while preserving quoted string literals."""
+    return _LUA_COMMENT_RE.sub(lambda m: m.group(1) if m.group(1) is not None else " ", text)
+
+
+def _strip_conf_comments(text):
+    """Strip unescaped Hyprland # comments line-by-line."""
+    out = []
+    for line in text.splitlines():
+        cleaned = re.sub(r'(?<!#)#.*$', "", line)
+        out.append(cleaned)
+    return "\n".join(out)
+
+
+def _resolve_hypr_include(raw_target, base_dir, hypr_root):
+    """Resolve an include/source path or glob under Hyprland's config tree."""
+    target = (raw_target or "").strip().strip('"').strip("'")
+    if not target:
+        return []
+    home_str = str(HOME)
+    target = target.replace("${HOME}", home_str).replace("$HOME", home_str)
+    if target == "~":
+        target = home_str
+    elif target.startswith("~/"):
+        target = home_str + target[1:]
+
+    candidate = Path(target)
+    if any(ch in target for ch in ("*", "?", "[")):
+        patterns = [candidate] if candidate.is_absolute() else [base_dir / candidate, hypr_root / candidate]
+        matched = []
+        for pat in patterns:
+            for m in sorted(glob.glob(str(pat))):
+                matched.append(Path(m))
+            if matched:
+                break
+        return matched
+
+    if candidate.is_absolute():
+        return [candidate]
+    rel_base = base_dir / candidate
+    if rel_base.exists():
+        return [rel_base]
+    return [hypr_root / candidate]
+
+
+def _extract_hypr_includes(cfg_path, hypr_root):
+    """Extract user config files included by cfg_path within hypr_root."""
+    try:
+        raw = cfg_path.read_text(encoding="utf-8")
+    except Exception:
+        return []
+    candidates = []
+    if cfg_path.suffix == ".lua":
+        code = _strip_lua_comments(raw)
+        for m in re.finditer(
+            r'\b(?:require|require_optional\.module)\s*(?:\(\s*)?["\']([^"\']+)["\']',
+            code,
+        ):
+            mod = m.group(1).strip()
+            if mod == "hypr" or mod.startswith("hypr."):
+                parts = mod.split(".")[1:]
+                if parts:
+                    candidates.append(hypr_root.joinpath(*parts).with_suffix(".lua"))
+                    candidates.append(hypr_root.joinpath(*parts, "init.lua"))
+        for m in re.finditer(r'\b(?:dofile|loadfile|hl\.source)\s*\(\s*["\']([^"\']+)["\']\s*\)', code):
+            candidates.extend(_resolve_hypr_include(m.group(1), cfg_path.parent, hypr_root))
+    elif cfg_path.suffix == ".conf":
+        code = _strip_conf_comments(raw)
+        for line in code.splitlines():
+            m = re.match(r'^\s*source\s*=\s*(.+)$', line, flags=re.IGNORECASE)
+            if m:
+                candidates.extend(_resolve_hypr_include(m.group(1), cfg_path.parent, hypr_root))
+
+    valid = []
+    for p in candidates:
+        try:
+            rp = p.resolve()
+            if rp.is_file() and _is_active_config_name(rp.name) and rp.is_relative_to(hypr_root):
+                valid.append(p)
+        except OSError:
+            continue
+    return valid
+
+
 def _iter_hypr_config_files():
-    """Return active Hyprland config files in deterministic priority order,
-    skipping backup/temp/editor files."""
-    files = []
-    if HYPR_DIR.exists():
-        for p in HYPR_DIR.iterdir():
-            if p.is_file() and p.suffix in [".lua", ".conf"]:
-                if (
-                    not any(p.name.endswith(ext) for ext in [".bak", ".tmp", ".old", "~"])
-                    and "bak" not in p.name
-                    and ".tmp." not in p.name
-                ):
-                    files.append(p)
-    files.sort(key=lambda x: (HYPR_CONFIG_PRIORITY.index(x.name) if x.name in HYPR_CONFIG_PRIORITY else 99, x.name))
+    """Return active Hyprland config files in deterministic priority order.
+
+    When a Hyprland entrypoint (hyprland.lua or hyprland.conf) exists in
+    HYPR_DIR, trace only the user config files loaded from it (never
+    unloaded or unrelated configs). Fall back to scanning HYPR_DIR only when
+    no entrypoint file exists (e.g. minimal standalone test fixtures).
+    """
+    if not HYPR_DIR.exists():
+        return []
+    hypr_root = HYPR_DIR.resolve()
+    entry = next(
+        (HYPR_DIR / name for name in ("hyprland.lua", "hyprland.conf") if (HYPR_DIR / name).is_file()),
+        None,
+    )
+    if entry is not None:
+        files = []
+        queue = [entry]
+        seen_resolved = set()
+        while queue:
+            cur = queue.pop(0)
+            try:
+                cur_res = cur.resolve()
+            except OSError:
+                continue
+            if cur_res in seen_resolved or not cur_res.is_file():
+                continue
+            if not _is_active_config_name(cur_res.name) or not cur_res.is_relative_to(hypr_root):
+                continue
+            seen_resolved.add(cur_res)
+            files.append(cur)
+            queue.extend(_extract_hypr_includes(cur, hypr_root))
+    else:
+        files = [
+            p for p in HYPR_DIR.iterdir()
+            if p.is_file() and _is_active_config_name(p.name)
+        ]
+
+    files.sort(key=lambda x: (
+        HYPR_CONFIG_PRIORITY.index(x.name) if x.name in HYPR_CONFIG_PRIORITY else 99,
+        x.name,
+        str(x),
+    ))
     return files
 
 
 def check_gesture_conflict(fingers=3):
+    """Inspect all active loaded Hyprland config files for gesture conflicts.
+
+    Reports every conflicting file/setting and lists all files that would be
+    rewritten on approval instead of stopping after the first match.
+    """
     files_to_check = _iter_hypr_config_files()
-    
+    conflicts = []
+    rewrite_files = []
+    seen_rewrite = set()
+    summary_parts = []
+
     for f in files_to_check:
         try:
-            content = f.read_text(encoding="utf-8")
-            # Exclude our own block
-            content = OWN_BLOCK.sub("", content)
-            
+            raw_content = f.read_text(encoding="utf-8")
+            content = OWN_BLOCK.sub("", raw_content)
+            will_rewrite = (_rewrite_gestures_in_text(raw_content, fingers) != raw_content)
+            file_has_gesture_conflict = False
+
             # Check 3-finger drag if fingers == 3
             if fingers == 3:
                 for line in content.splitlines():
@@ -304,11 +445,17 @@ def check_gesture_conflict(fingers=3):
                     if sline.startswith("--") or sline.startswith("#"):
                         continue
                     if re.search(r'drag_3fg\s*=\s*([123]|true)', sline):
-                        return {
-                            "conflict": True,
-                            "message": f"Three-finger drag is enabled in {f.name}, which prevents 3-finger swipe gestures."
-                        }
-            
+                        msg = f"Three-finger drag is enabled in {f.name}, which prevents 3-finger swipe gestures."
+                        conflicts.append({
+                            "file": f.name,
+                            "path": str(f),
+                            "kind": "drag_3fg",
+                            "will_rewrite": False,
+                            "message": msg,
+                        })
+                        summary_parts.append(msg)
+                        break
+
             # Strip comments for block parsing
             uncommented_lines = []
             for line in content.splitlines():
@@ -319,7 +466,7 @@ def check_gesture_conflict(fingers=3):
                 code_part = re.sub(r'#.*$', '', code_part)
                 uncommented_lines.append(code_part)
             clean_content = "\n".join(uncommented_lines)
-            
+
             # Search for hl.gesture({ ... }) blocks
             blocks = re.findall(r'hl\.gesture\s*\(\s*\{([^}]+)\}\s*\)', clean_content, flags=re.DOTALL)
             for block in blocks:
@@ -329,26 +476,54 @@ def check_gesture_conflict(fingers=3):
                 block_fingers = int(m_f.group(1))
                 if block_fingers != fingers:
                     continue
-                    
+
                 m_dir = re.search(r'direction\s*=\s*[\"\']([^\"\']+)[\"\']', block)
                 if not m_dir:
                     continue
                 direction = m_dir.group(1).lower()
-                
+
                 # Check if direction conflicts with vertical swipe (up, down, or vertical)
                 if direction in ["up", "down", "vertical"]:
                     action_desc = extract_gesture_action_description(block)
                     assigned_str = f" (assigned to '{action_desc}')" if action_desc else ""
-                    return {
-                        "conflict": True,
-                        "message": f"{fingers}-finger swipe {direction} is already configured in {f.name}{assigned_str}."
-                    }
+                    msg = f"{fingers}-finger swipe {direction} is already configured in {f.name}{assigned_str}."
+                    conflicts.append({
+                        "file": f.name,
+                        "path": str(f),
+                        "kind": "gesture",
+                        "direction": direction,
+                        "action": action_desc,
+                        "will_rewrite": True,
+                        "message": msg,
+                    })
+                    summary_parts.append(msg)
+                    file_has_gesture_conflict = True
+
+            if (file_has_gesture_conflict or will_rewrite) and will_rewrite:
+                res = str(f.resolve())
+                if res not in seen_rewrite:
+                    seen_rewrite.add(res)
+                    rewrite_files.append(str(f))
         except Exception as e:
             warn(f"could not scan {f} for gesture conflicts", e)
-            
+
+    if conflicts:
+        full_msg = " ".join(summary_parts)
+        if rewrite_files:
+            names = ", ".join(Path(p).name for p in rewrite_files)
+            full_msg += f" Replacing will comment out conflicting gestures in: {names}."
+        return {
+            "conflict": True,
+            "message": full_msg,
+            "conflicts": conflicts,
+            "rewrite_files": rewrite_files,
+        }
+
     return {
         "conflict": False,
-        "message": f"{fingers}-finger swipe down (show) and swipe up (hide) gestures are available."
+        "message": f"{fingers}-finger swipe down (show) and swipe up (hide) gestures are available.",
+        "conflicts": [],
+        "rewrite_files": [],
     }
 
 def get_current_omaguake_status():
@@ -397,6 +572,7 @@ def get_current_omaguake_status():
         "suggested_key_conflict_message": s_conflict_msg,
         "suggested_gesture_conflict": gest_res["conflict"],
         "suggested_gesture_conflict_message": gest_res["message"] if gest_res["conflict"] else "",
+        "suggested_gesture_rewrite_files": gest_res.get("rewrite_files", []) if gest_res["conflict"] else [],
         "key_suggestions": find_free_suggestions(suggested_chord if s_conflict else ""),
         "pending_restore": _has_pending_restore(),
     }
@@ -528,6 +704,18 @@ def read_stable(path):
     content = Path(path).read_text(encoding="utf-8")
     return content, _identity(st, path)
 
+def _fsync_dir(dir_path):
+    """Flush directory metadata (creations, renames, unlinks) to disk."""
+    fd = os.open(str(dir_path), os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    except OSError as e:
+        if e.errno != errno.EINVAL:
+            raise
+    finally:
+        os.close(fd)
+
+
 def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
     """Replace `path` by writing a temp file next to the real file and
     renaming over it. A symlinked path (dotfile tracked in a repo) is
@@ -555,6 +743,8 @@ def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
         if st is not None:
             # Own the temp file as the target is owned BEFORE applying the
             # ACL: its owning-group entry and mask map to the file's owning
@@ -580,6 +770,7 @@ def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
                 raise ConcurrentEditError(
                     f"refusing to replace {target}: it changed after it was read")
         os.replace(tmp_name, target)
+        _fsync_dir(target.parent)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -617,6 +808,8 @@ def backup_file(path):
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(src.read_bytes())
+            f.flush()
+            os.fsync(f.fileno())
         # Mirror the source's OWNERSHIP first: an ACL's owning-group entry and
         # mask apply to the file's owning group, so carrying an ACL over onto a
         # differently-owned backup would hand its access to our group. If the
@@ -629,6 +822,7 @@ def backup_file(path):
         except (OSError, RuntimeError):
             os.chmod(bak, 0o600)
         os.utime(bak, ns=(st.st_atime_ns, st.st_mtime_ns))
+        _fsync_dir(bak.parent)
     except BaseException:
         try:
             os.unlink(bak)
@@ -636,6 +830,9 @@ def backup_file(path):
             pass
         raise
     return bak
+
+DISABLED_GESTURE_MARKER = "-- Disabled by OmaGuake (replaced with OmaGuake gesture)"
+
 
 def _rewrite_gestures_in_text(content, target_fingers):
     pattern = re.compile(r'(\n?[ \t]*hl\.gesture\s*\(\s*\{([^}]+)\}\s*\)[ \t]*)', re.DOTALL)
@@ -651,7 +848,7 @@ def _rewrite_gestures_in_text(content, target_fingers):
             return full_match
         lines = full_match.strip("\n").splitlines()
         commented = "\n".join("-- " + l for l in lines)
-        return "\n-- Disabled by OmaGuake (replaced with OmaGuake gesture)\n" + commented
+        return "\n" + DISABLED_GESTURE_MARKER + "\n" + commented
 
     parts = OWN_BLOCK_KEEP.split(content)
     for i in range(len(parts)):
@@ -660,30 +857,114 @@ def _rewrite_gestures_in_text(content, target_fingers):
     return "".join(parts)
 
 
-def _plan_gesture_conflict_edits(target_fingers):
+_GESTURE_EXPR_RE = re.compile(r'^[ \t]*hl\.gesture\s*\(\s*\{([^}]+)\}\s*\)[ \t]*$', re.DOTALL)
+
+
+def _restore_disabled_gestures_in_text(content, keep_active_fingers=None):
+    """Uncomment user gestures previously disabled by OmaGuake.
+
+    When keep_active_fingers is set (e.g. 3 or 4), gestures matching that
+    finger count remain disabled while others are re-enabled. When None,
+    every OmaGuake-disabled gesture block is restored.
+    """
+    parts = OWN_BLOCK_KEEP.split(content)
+    for idx in range(len(parts)):
+        if parts[idx].startswith("-- BEGIN " + PLUGIN_ID):
+            continue
+        lines = parts[idx].split("\n")
+        out = []
+        i = 0
+        while i < len(lines):
+            if lines[i].strip() == DISABLED_GESTURE_MARKER:
+                uncommented = []
+                matched_block = None
+                j = i + 1
+                while j < len(lines) and lines[j].startswith("-- "):
+                    uncommented.append(lines[j][3:])
+                    candidate = "\n".join(uncommented)
+                    m_expr = _GESTURE_EXPR_RE.fullmatch(candidate)
+                    if m_expr:
+                        matched_block = (j, m_expr.group(1), uncommented)
+                        break
+                    j += 1
+                if matched_block is not None:
+                    end_j, inner, orig_lines = matched_block
+                    should_restore = True
+                    if keep_active_fingers is not None:
+                        mf = re.search(r'fingers\s*=\s*(\d+)', inner)
+                        if mf and int(mf.group(1)) == keep_active_fingers:
+                            should_restore = False
+                    if should_restore:
+                        # _rewrite_gestures_in_text prepends "\n" even at start-of-file
+                        if out == [""]:
+                            out.pop()
+                        out.extend(orig_lines)
+                        i = end_j + 1
+                        continue
+            out.append(lines[i])
+            i += 1
+        parts[idx] = "\n".join(out)
+    return "".join(parts)
+
+
+def _transform_gestures_in_text(content, target_fingers=None, restore_disabled=False, keep_active_fingers=None):
+    updated = content
+    if restore_disabled:
+        updated = _restore_disabled_gestures_in_text(updated, keep_active_fingers=keep_active_fingers)
+    if target_fingers is not None:
+        updated = _rewrite_gestures_in_text(updated, target_fingers)
+    return updated
+
+
+def _plan_gesture_edits(target_fingers=None, restore_disabled=False, keep_active_fingers=None, extra_paths=()):
     planned = []
     plan_failed = []
     seen_resolved = set()
-    for p in _iter_hypr_config_files():
+    candidates = list(_iter_hypr_config_files())
+    candidates.extend(extra_paths)
+    for p in candidates:
+        if not p.exists():
+            continue
         resolved = str(p.resolve())
         if resolved in seen_resolved:
             continue
         seen_resolved.add(resolved)
         try:
             content, expected = read_stable(p)
-            new_content = _rewrite_gestures_in_text(content, target_fingers)
+            new_content = _transform_gestures_in_text(
+                content,
+                target_fingers=target_fingers,
+                restore_disabled=restore_disabled,
+                keep_active_fingers=keep_active_fingers,
+            )
             if new_content != content:
+                will_disable = (
+                    target_fingers is not None
+                    and _rewrite_gestures_in_text(
+                        _restore_disabled_gestures_in_text(content, keep_active_fingers=keep_active_fingers)
+                        if restore_disabled else content,
+                        target_fingers,
+                    ) != (
+                        _restore_disabled_gestures_in_text(content, keep_active_fingers=keep_active_fingers)
+                        if restore_disabled else content
+                    )
+                )
                 planned.append({
                     "path": p,
                     "resolved": resolved,
                     "content": content,
                     "expected": expected,
                     "new_content": new_content,
+                    "create_backup": will_disable,
                 })
         except Exception as e:
             warn(f"could not read gesture config {p}", e)
             plan_failed.append({"path": str(p), "error": str(e)})
     return planned, plan_failed
+
+
+def _plan_gesture_conflict_edits(target_fingers):
+    return _plan_gesture_edits(target_fingers=target_fingers)
 
 
 def disable_gesture_conflicts_in_configs(
@@ -705,6 +986,7 @@ def disable_gesture_conflicts_in_configs(
         resolved = item["resolved"]
         expected = item["expected"]
         new_content = item["new_content"]
+        create_backup = item.get("create_backup", True)
         if new_content == item["content"]:
             continue
         bak = None
@@ -723,10 +1005,11 @@ def disable_gesture_conflicts_in_configs(
             if on_before_write is not None:
                 on_before_write(resolved, expected)
 
-            # One-way edit: keep a copy so the user can undo it.
-            bak = backup_file(p)
-            if on_backup is not None and bak is not None:
-                on_backup(resolved, str(bak))
+            if create_backup:
+                # One-way edit: keep a copy so the user can undo it.
+                bak = backup_file(p)
+                if on_backup is not None and bak is not None:
+                    on_backup(resolved, str(bak))
             staged_cb = (
                 (lambda st_id, _res=resolved, _txt=new_content: on_staged(_res, st_id, _txt))
                 if on_staged is not None
@@ -831,7 +1114,10 @@ def _save_restore_state(state):
         os.chmod(tmp_name, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp_name, state_file)
+        _fsync_dir(state_file.parent)
     except BaseException:
         try:
             os.unlink(tmp_name)
@@ -932,6 +1218,7 @@ def _clear_restore_state():
     if not stat.S_ISREG(st.st_mode):
         raise RuntimeError(f"refusing to remove non-regular recovery path {state_file}; recovery is still pending")
     os.unlink(state_file)
+    _fsync_dir(state_file.parent)
 
 def ensure_blur_rule():
     """Idempotently guarantee the blur layer rule in our bindings.lua block.
@@ -990,6 +1277,7 @@ def apply_configuration(
     unbind_key=False,
     disable_gestures=False,
     retry=False,
+    approved_gesture_files=None,
 ):
     norm_chord = ""
     if keychord and keychord.strip() and keychord.strip().lower() not in ["none", ""]:
@@ -1010,7 +1298,14 @@ def apply_configuration(
         if not disable_gestures:
             gest_res = check_gesture_conflict(gesture_fingers)
             if gest_res["conflict"]:
-                return {"success": False, "partial": False, "conflict_type": "gesture", "error": gest_res["message"]}
+                return {
+                    "success": False,
+                    "partial": False,
+                    "conflict_type": "gesture",
+                    "error": gest_res["message"],
+                    "conflicts": gest_res.get("conflicts", []),
+                    "rewrite_files": gest_res.get("rewrite_files", []),
+                }
 
     # Read bindings.lua safely before touching anything on disk.
     try:
@@ -1068,10 +1363,29 @@ def apply_configuration(
     # Plan all edits and save a private (0600) recovery record BEFORE touching
     # any config file on disk, so an interruption or state-write failure can
     # never leave settings modified without Restore available.
-    gesture_plans = []
-    gesture_plan_failed = []
-    if enable_gestures and disable_gestures:
-        gesture_plans, gesture_plan_failed = _plan_gesture_conflict_edits(gesture_fingers)
+    # Always re-enable OmaGuake-disabled user gestures when gestures are
+    # turned off (or when switching to a different finger count).
+    target_disable_fingers = gesture_fingers if (enable_gestures and disable_gestures) else None
+    keep_active_fingers = gesture_fingers if enable_gestures else None
+    gesture_plans, gesture_plan_failed = _plan_gesture_edits(
+        target_fingers=target_disable_fingers,
+        restore_disabled=True,
+        keep_active_fingers=keep_active_fingers,
+    )
+
+    if enable_gestures and disable_gestures and approved_gesture_files is not None:
+        approved_resolved = {str(Path(p).resolve()) for p in approved_gesture_files}
+        disabling_resolved = {item["resolved"] for item in gesture_plans if item.get("create_backup")}
+        if not disabling_resolved.issubset(approved_resolved):
+            gest_res = check_gesture_conflict(gesture_fingers)
+            return {
+                "success": False,
+                "partial": False,
+                "conflict_type": "gesture",
+                "error": gest_res["message"],
+                "conflicts": gest_res.get("conflicts", []),
+                "rewrite_files": gest_res.get("rewrite_files", []),
+            }
 
     # Load any existing recovery journal BEFORE modifying anything: if a
     # journal file already exists on disk and cannot be read or parsed, keep it
@@ -1286,21 +1600,38 @@ def apply_configuration(
 
     # Bind any gesture-pass edit of bindings.lua strictly to Step 1's written
     # bytes and post-write identity (never re-reading newer bytes from disk).
-    if enable_gestures and disable_gestures and will_write_bindings:
-        after_gest = _rewrite_gestures_in_text(new_content, gesture_fingers)
+    if will_write_bindings:
+        after_gest = _transform_gestures_in_text(
+            new_content,
+            target_fingers=target_disable_fingers,
+            restore_disabled=True,
+            keep_active_fingers=keep_active_fingers,
+        )
         gesture_plans = [item for item in gesture_plans if item["resolved"] != bindings_resolved]
         if after_gest != new_content:
+            will_disable_bindings = (
+                target_disable_fingers is not None
+                and _rewrite_gestures_in_text(
+                    _restore_disabled_gestures_in_text(
+                        new_content, keep_active_fingers=keep_active_fingers
+                    ),
+                    target_disable_fingers,
+                ) != _restore_disabled_gestures_in_text(
+                    new_content, keep_active_fingers=keep_active_fingers
+                )
+            )
             gesture_plans.insert(0, {
                 "path": BINDINGS_LUA,
                 "resolved": bindings_resolved,
                 "content": new_content,
                 "expected": bindings_id_after,
                 "new_content": after_gest,
+                "create_backup": will_disable_bindings,
             })
 
     gestures_updated = []
     gestures_failed = list(gesture_plan_failed)
-    if enable_gestures and disable_gestures and gesture_plans:
+    if gesture_plans:
         def _on_before_write(resolved, expected_in):
             entry = files.get(resolved)
             if entry is not None:
@@ -1525,6 +1856,7 @@ def restore_configuration():
                             f"refusing to unlink {p}: it changed before restore")
                     if target.exists():
                         os.unlink(target)
+                        _fsync_dir(target.parent)
                 else:
                     if entry.get("prev_content") is not None:
                         restore_content = entry["prev_content"]
@@ -1620,6 +1952,170 @@ def discard_recovery():
         }
     return {"success": True, "pending_restore": False, "message": "Recovery record discarded."}
 
+
+def _strip_own_block_text(content):
+    """Remove OmaGuake's managed block from bindings.lua text cleanly."""
+    if not OWN_BLOCK.search(content):
+        return content
+    cleaned = OWN_BLOCK.sub("", content).rstrip()
+    return (cleaned + "\n") if cleaned else ""
+
+
+def uninstall_configuration():
+    """Restore Hyprland configs modified by OmaGuake before plugin removal.
+
+    If an interrupted recovery journal is still pending, restores it first.
+    Otherwise restores all user gestures disabled by OmaGuake across active
+    Hyprland configs, removes the OmaGuake block from bindings.lua, and
+    reloads Hyprland cleanly inside a crash-safe recovery transaction.
+    """
+    try:
+        pending = _load_restore_state()
+    except Exception as e:
+        return {
+            "success": False,
+            "error": f"Could not inspect recovery record ({RESTORE_STATE_FILE}): {e}",
+        }
+    if pending and pending.get("files"):
+        rest = restore_configuration()
+        if not rest.get("success") and not rest.get("files_restored"):
+            return {
+                "success": False,
+                "error": rest.get("error") or "Could not restore pending configuration before uninstall.",
+                "restore_result": rest,
+            }
+
+    planned = []
+    failed = []
+    seen_resolved = set()
+    candidates = list(_iter_hypr_config_files())
+    if BINDINGS_LUA.exists():
+        candidates.append(BINDINGS_LUA)
+    bindings_resolved = str(BINDINGS_LUA.resolve()) if BINDINGS_LUA.exists() else None
+
+    for p in candidates:
+        if not p.exists():
+            continue
+        resolved = str(p.resolve())
+        if resolved in seen_resolved:
+            continue
+        seen_resolved.add(resolved)
+        try:
+            content, expected = read_stable(p)
+            next_content = _restore_disabled_gestures_in_text(content)
+            if resolved == bindings_resolved:
+                next_content = _strip_own_block_text(next_content)
+            if next_content != content:
+                planned.append({
+                    "path": p,
+                    "resolved": resolved,
+                    "content": content,
+                    "expected": expected,
+                    "new_content": next_content,
+                })
+        except Exception as e:
+            failed.append({"path": str(p), "error": str(e)})
+
+    if failed and not planned:
+        return {
+            "success": False,
+            "error": "; ".join(f"{Path(item['path']).name}: {item['error']}" for item in failed),
+            "failed": failed,
+        }
+
+    files = {
+        item["resolved"]: {
+            "path": str(item["path"]),
+            "resolved": item["resolved"],
+            "existed": True,
+            "prev_content": item["content"],
+            "expected_before": _identity_to_json(item["expected"]),
+            "expected_in": _identity_to_json(item["expected"]),
+            "pending_identity": None,
+            "pending_sha256": None,
+            "expected_after": None,
+            "expected_sha256": None,
+            "cleanup_backups": [],
+        }
+        for item in planned
+    }
+
+    if files:
+        try:
+            _save_restore_state({"files": files, "gestures_updated_paths": []})
+        except Exception as e:
+            return {
+                "success": False,
+                "error": f"Could not save recovery record before uninstall cleanup: {e}",
+            }
+
+    updated = []
+    for item in planned:
+        p = item["path"]
+        resolved = item["resolved"]
+        entry = files[resolved]
+        new_content = item["new_content"]
+
+        def _on_staged(staged_id, _entry=entry, _txt=new_content):
+            _entry["pending_identity"] = _identity_to_json(staged_id)
+            _entry["pending_sha256"] = _sha256_text(_txt)
+            _save_restore_state({"files": files, "gestures_updated_paths": updated})
+
+        try:
+            id_after = atomic_write(p, new_content, item["expected"], on_staged=_on_staged)
+            entry["expected_after"] = _identity_to_json(id_after)
+            entry["expected_sha256"] = _sha256_text(new_content)
+            entry["pending_identity"] = None
+            entry["pending_sha256"] = None
+            updated.append(str(p))
+            _save_restore_state({"files": files, "gestures_updated_paths": updated})
+        except Exception as e:
+            failed.append({"path": str(p), "error": str(e)})
+
+    reload_ok, reload_err = (True, "")
+    if updated:
+        reload_ok, reload_err = _run_hyprctl_reload()
+        if not reload_ok:
+            warn(f"hyprctl reload failed during uninstall: {reload_err}")
+
+    if failed or not reload_ok:
+        if not updated:
+            try:
+                _clear_restore_state()
+            except Exception:
+                pass
+        errs = [f"{Path(item['path']).name}: {item['error']}" for item in failed]
+        if not reload_ok:
+            errs.append(f"Hyprland reload failed: {reload_err}")
+        return {
+            "success": False,
+            "partial": bool(updated),
+            "updated": updated,
+            "failed": failed,
+            "reload_ok": reload_ok,
+            "can_restore": bool(updated),
+            "error": " ".join(errs),
+        }
+
+    try:
+        _clear_restore_state()
+    except Exception as e:
+        return {
+            "success": False,
+            "partial": True,
+            "updated": updated,
+            "reload_ok": True,
+            "can_restore": bool(updated),
+            "error": f"Cleaned configs, but could not clear recovery record: {e}",
+        }
+
+    return {
+        "success": True,
+        "updated": updated,
+        "reload_ok": True,
+        "message": "OmaGuake bindings removed and previously disabled user gestures restored.",
+    }
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
         print(json.dumps({"error": "No action specified"}))
@@ -1656,6 +2152,14 @@ if __name__ == "__main__":
         is_retry = False
         if len(sys.argv) > 7:
             is_retry = sys.argv[7].lower() in ["1", "true", "yes"]
+        approved_gest_files = None
+        if len(sys.argv) > 8 and sys.argv[8].strip():
+            try:
+                parsed_files = json.loads(sys.argv[8])
+                if isinstance(parsed_files, list):
+                    approved_gest_files = [str(p) for p in parsed_files]
+            except Exception:
+                pass
         res = apply_configuration(
             chord,
             enable_gest,
@@ -1663,7 +2167,13 @@ if __name__ == "__main__":
             unbind_key=unbind_key,
             disable_gestures=disable_gest,
             retry=is_retry,
+            approved_gesture_files=approved_gest_files,
         )
+        print(json.dumps(res))
+        if not res.get("success"):
+            sys.exit(1)
+    elif action == "uninstall":
+        res = uninstall_configuration()
         print(json.dumps(res))
         if not res.get("success"):
             sys.exit(1)

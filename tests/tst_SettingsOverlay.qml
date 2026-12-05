@@ -419,5 +419,47 @@ Item {
 
             so.destroy()
         }
+
+        function test_gestureConflictPropagatesRewriteFilesAndRePromptsOnUndisclosed() {
+            let so = createSettingsOverlay(root)
+            so.width = 800
+            so.height = 500
+            let cm = createTemporaryObject(configManagerComponent, root)
+            verify(!!cm, "ConfigManager exists")
+            cm.loadSettings('{"keybinding": "F12", "gesturesEnabled": false, "gestureFingers": 3}')
+            so.configManager = cm
+            so.open = true
+            tryCompare(so, "visible", true)
+            so.loadCurrentSettings()
+
+            let statusOut = findChild(so, "statusProcStdout")
+            let applyProc = findChild(so, "applyProc")
+            let applyOut = findChild(so, "applyProcStdout")
+            verify(!!applyProc && !!applyOut)
+
+            so.suggestedGestureConflict = true
+            so.suggestedGestureConflictMessage = "Conflicts in input.lua and t2-trackpad.lua"
+            so.suggestedGestureRewriteFiles = ["/hypr/input.lua", "/hypr/t2-trackpad.lua"]
+
+            // Approve replacing disclosed files -> passes approved file list to apply CLI.
+            so.applyGesturesDirectly(true, 3, true, so.suggestedGestureRewriteFiles)
+            compare(applyProc.command[8], JSON.stringify(["/hypr/input.lua", "/hypr/t2-trackpad.lua"]))
+
+            // If an undisclosed conflicting file appeared meanwhile, apply returns conflict_type: gesture
+            // and re-opens the gesture conflict modal with the updated file list.
+            applyOut.simulate(JSON.stringify({
+                success: false,
+                partial: false,
+                conflict_type: "gesture",
+                error: "3-finger swipe up in input.lua, t2-trackpad.lua, extra.lua",
+                rewrite_files: ["/hypr/input.lua", "/hypr/t2-trackpad.lua", "/hypr/extra.lua"]
+            }))
+            compare(so.gestureConflictDialogOpen, true)
+            compare(so.suggestedGestureRewriteFiles.length, 3)
+            compare(so.suggestedGestureRewriteFiles[2], "/hypr/extra.lua")
+            compare(so.gesturesEnabled, false)
+
+            so.destroy()
+        }
     }
 }

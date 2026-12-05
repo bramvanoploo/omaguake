@@ -1399,5 +1399,225 @@ class TestCopyAccess(unittest.TestCase):
             os.unlink(tmp_name)
 
 
+class TestHyprConfigScopeAndUninstall(unittest.TestCase):
+    """Covers review findings on loaded-config scoping, multi-file gesture
+    disclosure/approval, clean uninstall/disable restoration, and durable
+    fsync ordering."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.hypr = pathlib.Path(self.tmp.name) / ".config" / "hypr"
+        self.hypr.mkdir(parents=True)
+        self.lua = self.hypr / "bindings.lua"
+        self.lua.write_text('hl.bind("SUPER + RETURN", hl.dsp.exec("term"))\n')
+        self.state_dir = pathlib.Path(self.tmp.name) / ".local" / "state"
+        self.restore_file = self.state_dir / "pending-restore.json"
+
+        patches = [
+            mock.patch.object(cc, "HOME", pathlib.Path(self.tmp.name)),
+            mock.patch.object(cc, "HYPR_DIR", self.hypr),
+            mock.patch.object(cc, "BINDINGS_LUA", self.lua),
+            mock.patch.object(cc, "STATE_DIR", self.state_dir),
+            mock.patch.object(cc, "RESTORE_STATE_FILE", self.restore_file),
+            mock.patch.object(cc, "get_hyprctl_binds", return_value=[]),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_unloaded_hypr_configs_are_ignored(self):
+        (self.hypr / "hyprland.lua").write_text(
+            'require("hypr.input")\n'
+            'require("hypr.bindings")\n'
+            '-- require("hypr.commented_out")\n'
+        )
+        (self.hypr / "input.lua").write_text("# clean input config\n")
+        unloaded_lua = self.hypr / "unloaded.lua"
+        unloaded_lua.write_text('hl.gesture({ fingers = 3, direction = "up" })\n')
+        unused_conf = self.hypr / "hyprsunset.conf"
+        unused_conf.write_text('hl.gesture({ fingers = 3, direction = "down" })\n')
+        commented_lua = self.hypr / "commented_out.lua"
+        commented_lua.write_text('drag_3fg = 1\nhl.gesture({ fingers = 3, direction = "up" })\n')
+
+        res_check = cc.check_gesture_conflict(3)
+        self.assertFalse(res_check["conflict"], res_check)
+        self.assertEqual(res_check["rewrite_files"], [])
+
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_apply = cc.apply_configuration("F12", True, 3, disable_gestures=True)
+        self.assertTrue(res_apply["success"], res_apply)
+        # Unloaded files stay completely untouched on disk.
+        self.assertIn('direction = "up"', unloaded_lua.read_text())
+        self.assertIn('direction = "down"', unused_conf.read_text())
+        self.assertIn('direction = "up"', commented_lua.read_text())
+
+    def test_hyprland_conf_source_glob_traces_only_sourced_files(self):
+        conf_d = self.hypr / "conf.d"
+        conf_d.mkdir()
+        (self.hypr / "hyprland.conf").write_text(
+            "# comment: source = ~/.config/hypr/ignored.conf\n"
+            "source = ~/.config/hypr/conf.d/*.conf\n"
+        )
+        sourced = conf_d / "gestures.conf"
+        sourced.write_text('hl.gesture({ fingers = 3, direction = "down" })\n')
+        ignored = self.hypr / "ignored.conf"
+        ignored.write_text('hl.gesture({ fingers = 3, direction = "up" })\n')
+
+        res = cc.check_gesture_conflict(3)
+        self.assertTrue(res["conflict"])
+        self.assertEqual(res["rewrite_files"], [str(sourced)])
+        self.assertNotIn("ignored.conf", res["message"])
+
+    def test_multi_file_gesture_conflict_discloses_all_and_blocks_undisclosed(self):
+        (self.hypr / "hyprland.lua").write_text(
+            'require("hypr.input")\n'
+            'require("hypr.t2-trackpad")\n'
+            'require("hypr.bindings")\n'
+        )
+        input_lua = self.hypr / "input.lua"
+        t2_lua = self.hypr / "t2-trackpad.lua"
+        input_orig = 'hl.gesture({ fingers = 3, direction = "up", action = "workspace +1" })\n'
+        t2_orig = 'hl.gesture({ fingers = 3, direction = "down", action = "workspace -1" })\n'
+        input_lua.write_text(input_orig)
+        t2_lua.write_text(t2_orig)
+
+        res_check = cc.check_gesture_conflict(3)
+        self.assertTrue(res_check["conflict"])
+        self.assertIn("input.lua", res_check["message"])
+        self.assertIn("t2-trackpad.lua", res_check["message"])
+        self.assertEqual(
+            {pathlib.Path(p).resolve() for p in res_check["rewrite_files"]},
+            {input_lua.resolve(), t2_lua.resolve()},
+        )
+        status = cc.get_current_omaguake_status()
+        self.assertEqual(
+            {pathlib.Path(p).resolve() for p in status["suggested_gesture_rewrite_files"]},
+            {input_lua.resolve(), t2_lua.resolve()},
+        )
+
+        # Partial approval (only input.lua) must refuse before touching any file.
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_partial = cc.apply_configuration(
+                "F12", True, 3, disable_gestures=True, approved_gesture_files=[str(input_lua)]
+            )
+        self.assertFalse(res_partial["success"])
+        self.assertEqual(res_partial.get("conflict_type"), "gesture")
+        self.assertEqual(input_lua.read_text(), input_orig)
+        self.assertEqual(t2_lua.read_text(), t2_orig)
+        self.assertNotIn("BEGIN bramvanoploo.omaguake", self.lua.read_text())
+
+        # Full approval rewrites both loaded files cleanly.
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_ok = cc.apply_configuration(
+                "F12",
+                True,
+                3,
+                disable_gestures=True,
+                approved_gesture_files=res_check["rewrite_files"],
+            )
+        self.assertTrue(res_ok["success"], res_ok)
+        self.assertIn(cc.DISABLED_GESTURE_MARKER, input_lua.read_text())
+        self.assertIn(cc.DISABLED_GESTURE_MARKER, t2_lua.read_text())
+
+    def test_disable_gestures_and_uninstall_restore_user_gestures(self):
+        (self.hypr / "hyprland.lua").write_text(
+            'require("hypr.input")\n'
+            'require("hypr.t2-trackpad")\n'
+            'require("hypr.bindings")\n'
+        )
+        input_lua = self.hypr / "input.lua"
+        t2_lua = self.hypr / "t2-trackpad.lua"
+        input_orig = (
+            "-- user gestures\n"
+            "hl.gesture({\n"
+            "  fingers = 3,\n"
+            '  direction = "up",\n'
+            '  action = "workspace +1"\n'
+            "})\n"
+        )
+        t2_orig = 'hl.gesture({ fingers = 3, direction = "down" })\n'
+        input_lua.write_text(input_orig)
+        t2_lua.write_text(t2_orig)
+
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res = cc.apply_configuration("F12", True, 3, disable_gestures=True)
+        self.assertTrue(res["success"], res)
+        # Normal recovery journal is cleared after Apply succeeds.
+        self.assertFalse(self.restore_file.exists())
+
+        # Switching OmaGuake gestures off restores user gestures cleanly.
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_off = cc.apply_configuration("F12", False)
+        self.assertTrue(res_off["success"], res_off)
+        self.assertEqual(input_lua.read_text(), input_orig)
+        self.assertEqual(t2_lua.read_text(), t2_orig)
+
+        # Re-enable with replacement, then run documented uninstall command.
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            self.assertTrue(cc.apply_configuration("F12", True, 3, disable_gestures=True)["success"])
+        self.assertFalse(self.restore_file.exists())
+        self.assertIn(cc.DISABLED_GESTURE_MARKER, input_lua.read_text())
+
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res_un = cc.uninstall_configuration()
+        self.assertTrue(res_un["success"], res_un)
+        self.assertEqual(input_lua.read_text(), input_orig)
+        self.assertEqual(t2_lua.read_text(), t2_orig)
+        self.assertNotIn("BEGIN bramvanoploo.omaguake", self.lua.read_text())
+        self.assertFalse(self.restore_file.exists())
+
+    def test_switching_to_4_fingers_restores_disabled_3_finger_gestures(self):
+        (self.hypr / "hyprland.lua").write_text('require("hypr.input")\nrequire("hypr.bindings")\n')
+        input_lua = self.hypr / "input.lua"
+        input_orig = 'hl.gesture({ fingers = 3, direction = "up" })\n'
+        input_lua.write_text(input_orig)
+
+        with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            self.assertTrue(cc.apply_configuration("F12", True, 3, disable_gestures=True)["success"])
+            self.assertIn(cc.DISABLED_GESTURE_MARKER, input_lua.read_text())
+            res_4 = cc.apply_configuration("F12", True, 4, disable_gestures=False)
+        self.assertTrue(res_4["success"], res_4)
+        self.assertEqual(input_lua.read_text(), input_orig)
+
+    def test_durable_fsync_ordering_on_journal_and_config_writes(self):
+        events = []
+        real_fsync = cc.os.fsync
+        real_replace = cc.os.replace
+        real_unlink = cc.os.unlink
+
+        def spy_fsync(fd):
+            events.append(("fsync", fd))
+            return real_fsync(fd)
+
+        def spy_replace(src, dst):
+            events.append(("replace", str(pathlib.Path(dst).name)))
+            return real_replace(src, dst)
+
+        def spy_unlink(p):
+            events.append(("unlink", str(pathlib.Path(p).name)))
+            return real_unlink(p)
+
+        with mock.patch.object(cc.os, "fsync", side_effect=spy_fsync), \
+             mock.patch.object(cc.os, "replace", side_effect=spy_replace), \
+             mock.patch.object(cc.os, "unlink", side_effect=spy_unlink), \
+             mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+            res = cc.apply_configuration("CTRL + SPACE", False)
+
+        self.assertTrue(res["success"], res)
+        # Journal saved before bindings.lua replaced; every replace followed by dir fsync
+        # and preceded by staged file fsync; final journal unlink also dir-fsynced.
+        replace_indices = [i for i, ev in enumerate(events) if ev[0] == "replace"]
+        self.assertGreaterEqual(len(replace_indices), 2)
+        bindings_idx = next(i for i, ev in enumerate(events) if ev == ("replace", "bindings.lua"))
+        first_journal_idx = next(i for i, ev in enumerate(events) if ev == ("replace", "pending-restore.json"))
+        self.assertLess(first_journal_idx, bindings_idx)
+        for idx in replace_indices:
+            self.assertEqual(events[idx - 1][0], "fsync", f"missing pre-replace fsync at {events[:idx+1]}")
+            self.assertEqual(events[idx + 1][0], "fsync", f"missing post-replace dir fsync at {events[idx:]}")
+        unlink_idx = next(i for i, ev in enumerate(events) if ev == ("unlink", "pending-restore.json"))
+        self.assertEqual(events[unlink_idx + 1][0], "fsync")
+
+
 if __name__ == "__main__":
     unittest.main()
