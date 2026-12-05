@@ -275,9 +275,10 @@ Item {
             verify(!!out, "applyProcStdout exists")
             out.simulate(JSON.stringify({ success: true }))
 
-            so.applyGesturesDirectly(true, 3, true)
+            so.applyGesturesDirectly(true, 3, true, [])
             compare(applyProc.command[5], "0")
             compare(applyProc.command[6], "1")
+            compare(applyProc.command[8], "[]")
             out.simulate(JSON.stringify({ success: true }))
             so.destroy()
         }
@@ -296,7 +297,7 @@ Item {
             let restoreOut = findChild(so, "restoreProcStdout")
             verify(!!applyProc && !!applyOut && !!restoreProc && !!restoreOut)
 
-            so.applyGesturesDirectly(true, 3, true)
+            so.applyGesturesDirectly(true, 3, true, [])
             compare(so.gesturesEnabled, true)
 
             applyOut.simulate(JSON.stringify({
@@ -480,6 +481,16 @@ Item {
             compare(so.gestureConflictDialogOpen, true)
             compare(so.suggestedGestureRewriteTargets.length, 3)
             compare(so.suggestedGestureRewriteTargets[2].resolved, "/hypr/extra.lua")
+            compare(so.gesturesEnabled, false)
+
+            // Missing or non-array approval payload must never launch a gesture replacement.
+            applyProc.command = ["sentinel"]
+            so.applyGesturesDirectly(true, 3, true)
+            compare(applyProc.command[0], "sentinel")
+            compare(so.gesturesEnabled, false)
+
+            so.applyGesturesDirectly(true, 3, true, { bad: true })
+            compare(applyProc.command[0], "sentinel")
             compare(so.gesturesEnabled, false)
 
             so.destroy()

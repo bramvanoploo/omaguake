@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 import base64
+import contextlib
 import copy
+import ctypes
+import fcntl
 import glob
 import hashlib
 import sys
@@ -434,10 +437,12 @@ def check_gesture_conflict(fingers=3):
 
     for f in files_to_check:
         try:
-            raw_content, file_ident = read_stable(f)
+            res = str(f.resolve())
+            raw_content, file_ident = read_stable(Path(res))
             content = OWN_BLOCK.sub("", raw_content)
-            rewritten = _rewrite_gestures_in_text(raw_content, fingers)
-            will_rewrite = (rewritten != raw_content)
+            restored_preview = _restore_disabled_gestures_in_text(raw_content, keep_active_fingers=fingers)
+            rewritten = _rewrite_gestures_in_text(restored_preview, fingers)
+            will_rewrite = (rewritten != restored_preview)
             file_has_gesture_conflict = False
 
             # Check 3-finger drag if fingers == 3
@@ -502,7 +507,6 @@ def check_gesture_conflict(fingers=3):
                     file_has_gesture_conflict = True
 
             if (file_has_gesture_conflict or will_rewrite) and will_rewrite:
-                res = str(f.resolve())
                 if res not in seen_rewrite:
                     seen_rewrite.add(res)
                     rewrite_files.append(str(f))
@@ -699,22 +703,82 @@ def _copy_access(src, dst, st=None):
             f"cannot preserve the POSIX ACL of {src} on {dst} ({e})") from e
     return st
 
+_EXPECTED_SHA256_BY_IDENT = {}
+
+
+def _record_ident_sha256(ident, sha256_hex):
+    if ident is None or not sha256_hex:
+        return
+    if len(_EXPECTED_SHA256_BY_IDENT) >= 256:
+        _EXPECTED_SHA256_BY_IDENT.pop(next(iter(_EXPECTED_SHA256_BY_IDENT)))
+    _EXPECTED_SHA256_BY_IDENT[ident] = sha256_hex
+
+
+_LIBC = None
+_RENAME_NOREPLACE = 1
+_RENAME_EXCHANGE = 2
+
+
+def _get_libc():
+    global _LIBC
+    if _LIBC is None:
+        lib = ctypes.CDLL("libc.so.6", use_errno=True)
+        lib.renameat2.argtypes = [
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_int,
+            ctypes.c_char_p,
+            ctypes.c_uint,
+        ]
+        lib.renameat2.restype = ctypes.c_int
+        _LIBC = lib
+    return _LIBC
+
+
+def _renameat2(old_dirfd, old_name, new_dirfd, new_name, flags):
+    """Invoke Linux renameat2(2) using directory FDs and basename bytes."""
+    rc = _get_libc().renameat2(
+        old_dirfd,
+        os.fsencode(old_name),
+        new_dirfd,
+        os.fsencode(new_name),
+        flags,
+    )
+    if rc != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), str(old_name), None, str(new_name))
+
+
 def read_stable(path):
-    """Read a config file and remember its identity so a later atomic_write
-    can tell whether it changed underneath us. Returns (content, expected);
-    pass `expected` back to atomic_write so a concurrent edit that lands after
-    this read makes the rewrite raise instead of silently clobbering it.
-    expected is None for a file that does not exist yet (a fresh create).
-    Stat before reading so an edit inside the read window is still detected.
-    shortcut: identity is (ino, mtime_ns, size, mode, uid, gid, acl-bytes);
-    a same-size edit within one mtime tick slips it, which an flock would
-    close if this ever matters."""
+    """Read a config file from a single open file descriptor and capture its
+    identity + content hash so a later atomic_write can prove the exact
+    revision displaced at swap time matches what was read.
+    Returns (content, expected); expected is None when the file does not exist.
+    Raises ConcurrentEditError if the file mutates while being read."""
     try:
-        st = os.stat(path)
+        fd = os.open(str(path), os.O_RDONLY)
     except FileNotFoundError:
         return "", None
-    content = Path(path).read_text(encoding="utf-8")
-    return content, _identity(st, path)
+    try:
+        st1 = os.fstat(fd)
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+        st2 = os.fstat(fd)
+        if (st1.st_ino, st1.st_mtime_ns, st1.st_size, st1.st_mode, st1.st_uid, st1.st_gid) != (
+            st2.st_ino, st2.st_mtime_ns, st2.st_size, st2.st_mode, st2.st_uid, st2.st_gid
+        ):
+            raise ConcurrentEditError(f"{path} changed while it was being read")
+        ident = _identity(st2, fd)
+        _record_ident_sha256(ident, hashlib.sha256(raw).hexdigest())
+        return raw.decode("utf-8"), ident
+    finally:
+        os.close(fd)
+
 
 def _fsync_dir(dir_path):
     """Flush directory metadata (creations, renames, unlinks) to disk."""
@@ -728,68 +792,233 @@ def _fsync_dir(dir_path):
         os.close(fd)
 
 
-def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
-    """Replace `path` by writing a temp file next to the real file and
-    renaming over it. A symlinked path (dotfile tracked in a repo) is
-    resolved first: renaming the pathname would silently swap the symlink
-    for a local copy that stops tracking the user's real file.
+def _fsync_file_at(name, dir_fd):
+    """Flush a staged regular file's data and inode metadata via dir_fd."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
-    The temp file is created 0600 via mkstemp (never under the process umask)
-    and inherits the target's permissions (its POSIX access ACL included, see
-    _copy_access) and ownership, so a private config cannot be broadened or
-    have a named entry dropped by a rewrite. If an ACL or owner cannot be
-    preserved the write is refused rather than replacing the file with a
-    broader one. `expected`, from read_stable, is this file's identity when
-    the caller read it (or None if the file did not exist); if it changed or
-    appeared since, raise ConcurrentEditError so a concurrent edit - including
-    one that lands while we stage the temp file - aborts the write instead of
-    being overwritten. If `on_staged` is provided, it is invoked with the
-    staged file's identity BEFORE `os.replace` publishes it. Returns the
-    staged identity actually published."""
-    target = path.resolve()
+
+def _verify_displaced_fd(name, dir_fd, expected, expected_sha256):
+    """Return True iff `name` in `dir_fd` is a regular file matching `expected`
+    (inode, mtime_ns, size, mode, uid, gid, POSIX ACL) and `expected_sha256`."""
     try:
-        st = os.stat(target)
-    except FileNotFoundError:
-        st = None  # fresh file: keep mkstemp's private 0600 default
-    fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".tmp.")
+        disp_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError:
+        return False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        if st is not None:
-            # Own the temp file as the target is owned BEFORE applying the
-            # ACL: its owning-group entry and mask map to the file's owning
-            # group, so they must land on the target's group, not ours.
-            try:
-                os.chown(tmp_name, st.st_uid, st.st_gid)
-            except PermissionError as e:
-                raise RuntimeError(
-                    f"refusing to replace {target}: owned by uid {st.st_uid}, "
-                    "ownership cannot be preserved") from e
-            _copy_access(target, tmp_name, st)
-        # Capture the staged file's identity and persist it (via on_staged)
-        # BEFORE publishing, then verify freshness immediately before os.replace.
-        staged_identity = _identity(os.stat(tmp_name), tmp_name)
-        if on_staged is not None:
-            on_staged(staged_identity)
-        if expected is not _NO_EXPECTED:
-            try:
-                current = _identity(os.stat(target), target)
-            except FileNotFoundError:
-                current = None
-            if current != expected:
-                raise ConcurrentEditError(
-                    f"refusing to replace {target}: it changed after it was read")
-        os.replace(tmp_name, target)
-        _fsync_dir(target.parent)
-    except BaseException:
+        disp_st = os.fstat(disp_fd)
+        if not stat.S_ISREG(disp_st.st_mode):
+            return False
+        if _identity(disp_st, disp_fd) != expected:
+            return False
+        if expected_sha256 is not None:
+            chunks = []
+            while True:
+                chunk = os.read(disp_fd, 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+            if hashlib.sha256(b"".join(chunks)).hexdigest() != expected_sha256:
+                return False
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(disp_fd)
+
+
+def _atomic_unlink_if_matches(target, expected):
+    """Atomically isolate `target` via RENAME_NOREPLACE and unlink it only if
+    the isolated inode still matches `expected` (and its recorded SHA-256).
+    If another process edited or replaced `target` in the meantime, restore it
+    in place and raise ConcurrentEditError."""
+    target = Path(target).resolve()
+    dir_fd = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        target_base = target.name
+        # Fast pre-check before touching directory entries.
         try:
-            os.unlink(tmp_name)
+            cur_st = os.lstat(target_base, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(cur_st.st_mode) or _identity(cur_st, target) != expected:
+            raise ConcurrentEditError(
+                f"refusing to unlink {target}: it changed before restore"
+            )
+        tmp_base = f".{target_base}.unlink.{os.getpid()}.{time.time_ns()}"
+        try:
+            _renameat2(dir_fd, target_base, dir_fd, tmp_base, _RENAME_NOREPLACE)
+        except OSError as e:
+            if e.errno == errno.ENOENT:
+                return
+            raise
+        expected_sha256 = _EXPECTED_SHA256_BY_IDENT.get(expected)
+        if _verify_displaced_fd(tmp_base, dir_fd, expected, expected_sha256):
+            os.unlink(tmp_base, dir_fd=dir_fd)
+            os.fsync(dir_fd)
+            return
+        # Mismatch: restore the concurrently modified file atomically.
+        try:
+            _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_NOREPLACE)
+            os.fsync(dir_fd)
         except OSError:
             pass
-        raise
-    return staged_identity
+        raise ConcurrentEditError(
+            f"refusing to unlink {target}: it changed concurrently before restore"
+        )
+    finally:
+        os.close(dir_fd)
+
+
+def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
+    """Replace `path` atomically while protecting against concurrent edits.
+
+    A symlinked path (dotfile tracked in a repo) is resolved first so the
+    symlink stays intact. The staged file is created 0600 via mkstemp,
+    fsynced, matched to the target's ownership and POSIX access ACL, and its
+    identity is captured and passed to `on_staged` BEFORE publishing.
+
+    Publishing closes the check-then-rename race using Linux renameat2(2):
+    - `expected is None` (fresh create): uses RENAME_NOREPLACE so a concurrent
+      creation fails atomically in the kernel with EEXIST.
+    - `expected is not None`: uses RENAME_EXCHANGE to swap our staged file
+      with `target` without destroying the displaced inode, then verifies the
+      displaced inode's exact identity + SHA-256 via O_NOFOLLOW fd. If a
+      concurrent save landed before the swap, its exact inode is atomically
+      swapped back onto `target` and ConcurrentEditError is raised."""
+    target = path.resolve()
+    target_base = target.name
+    dir_fd = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            st = os.lstat(target_base, dir_fd=dir_fd)
+        except FileNotFoundError:
+            st = None  # fresh file: keep mkstemp's private 0600 default
+        if st is not None and not stat.S_ISREG(st.st_mode):
+            raise ConcurrentEditError(f"refusing to replace non-regular file {target}")
+
+        fd, tmp_name = tempfile.mkstemp(dir=str(target.parent), prefix=target.name + ".tmp.")
+        tmp_base = Path(tmp_name).name
+        swapped_user_in_tmp = False
+        tmp_present = True
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            if st is not None:
+                # Own the temp file as the target is owned BEFORE applying the
+                # ACL: its owning-group entry and mask map to the file's owning
+                # group, so they must land on the target's group, not ours.
+                try:
+                    os.chown(tmp_name, st.st_uid, st.st_gid)
+                except PermissionError as e:
+                    raise RuntimeError(
+                        f"refusing to replace {target}: owned by uid {st.st_uid}, "
+                        "ownership cannot be preserved") from e
+                _copy_access(target, tmp_name, st)
+                _fsync_file_at(tmp_base, dir_fd)
+            # Capture the staged file's identity and persist it (via on_staged)
+            # BEFORE publishing.
+            staged_identity = _identity(os.lstat(tmp_base, dir_fd=dir_fd), tmp_name)
+            if on_staged is not None:
+                on_staged(staged_identity)
+
+            if expected is _NO_EXPECTED:
+                os.replace(tmp_name, target)
+                tmp_present = False
+                os.fsync(dir_fd)
+            elif expected is None:
+                # Fresh create: fail atomically in the kernel if target exists.
+                try:
+                    _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_NOREPLACE)
+                except OSError as e:
+                    if e.errno == errno.EEXIST:
+                        raise ConcurrentEditError(
+                            f"refusing to create {target}: it appeared after it was read"
+                        ) from e
+                    if e.errno in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+                        try:
+                            os.link(tmp_name, target)
+                        except FileExistsError as fe:
+                            raise ConcurrentEditError(
+                                f"refusing to create {target}: it appeared after it was read"
+                            ) from fe
+                        os.unlink(tmp_base, dir_fd=dir_fd)
+                    else:
+                        raise
+                tmp_present = False
+                os.fsync(dir_fd)
+            else:
+                # Fast pre-check before touching directory entries.
+                try:
+                    cur_st = os.lstat(target_base, dir_fd=dir_fd)
+                    current = _identity(cur_st, target) if stat.S_ISREG(cur_st.st_mode) else None
+                except FileNotFoundError:
+                    current = None
+                if current != expected:
+                    raise ConcurrentEditError(
+                        f"refusing to replace {target}: it changed after it was read")
+
+                # Atomic swap: displaced inode moves to tmp_base intact.
+                try:
+                    _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_EXCHANGE)
+                except OSError as e:
+                    if e.errno == errno.ENOENT:
+                        raise ConcurrentEditError(
+                            f"refusing to replace {target}: it was removed before replacement"
+                        ) from e
+                    raise
+                swapped_user_in_tmp = True
+
+                expected_sha256 = _EXPECTED_SHA256_BY_IDENT.get(expected)
+                if _verify_displaced_fd(tmp_base, dir_fd, expected, expected_sha256):
+                    os.unlink(tmp_base, dir_fd=dir_fd)
+                    swapped_user_in_tmp = False
+                    tmp_present = False
+                    os.fsync(dir_fd)
+                else:
+                    # A concurrent save landed right before the swap: put its
+                    # exact inode back onto target if target still holds ours.
+                    try:
+                        live_st = os.lstat(target_base, dir_fd=dir_fd)
+                        live_is_ours = (
+                            stat.S_ISREG(live_st.st_mode)
+                            and _identity(live_st, target) == staged_identity
+                        )
+                    except OSError:
+                        live_is_ours = False
+                    if live_is_ours:
+                        _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_EXCHANGE)
+                        try:
+                            back_st = os.lstat(tmp_base, dir_fd=dir_fd)
+                            if (
+                                stat.S_ISREG(back_st.st_mode)
+                                and _identity(back_st, tmp_name) == staged_identity
+                            ):
+                                os.unlink(tmp_base, dir_fd=dir_fd)
+                                swapped_user_in_tmp = False
+                                tmp_present = False
+                        except OSError:
+                            pass
+                        os.fsync(dir_fd)
+                    raise ConcurrentEditError(
+                        f"refusing to replace {target}: it changed concurrently before replacement"
+                    )
+        except BaseException:
+            if tmp_present and not swapped_user_in_tmp:
+                try:
+                    os.unlink(tmp_base, dir_fd=dir_fd)
+                except OSError:
+                    pass
+            raise
+        _record_ident_sha256(staged_identity, _sha256_text(content))
+        return staged_identity
+    finally:
+        os.close(dir_fd)
 
 def backup_file(path):
     """Exclusive, symlink-safe copy of `path` beside it so a one-way edit
@@ -942,7 +1171,9 @@ def _plan_gesture_edits(target_fingers=None, restore_disabled=False, keep_active
             continue
         seen_resolved.add(resolved)
         try:
-            content, expected = read_stable(p)
+            content, expected = read_stable(Path(resolved))
+            if str(p.resolve()) != resolved:
+                raise ConcurrentEditError(f"refusing to read {p}: target path changed")
             new_content = _transform_gestures_in_text(
                 content,
                 target_fingers=target_fingers,
@@ -1003,9 +1234,12 @@ def disable_gesture_conflicts_in_configs(
             continue
         bak = None
         try:
-            # Verify the file has not changed since it was journaled before
-            # creating a backup, and bind atomic_write strictly to the
-            # journaled `expected` identity and `new_content`.
+            # Verify the symlink target and file identity have not changed
+            # since it was journaled before creating a backup, and bind
+            # atomic_write strictly to the journaled `expected` identity.
+            if str(p.resolve()) != resolved:
+                raise ConcurrentEditError(
+                    f"refusing to replace {p}: target path changed after it was read")
             try:
                 cur_ident = _identity(os.stat(p), p)
             except FileNotFoundError:
@@ -1107,6 +1341,59 @@ def _read_nofollow_text(path):
 
 def _sha256_text(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+_STATE_LOCK_DEPTH = 0
+
+
+@contextlib.contextmanager
+def _state_lock():
+    """Re-entrant exclusive advisory lock serializing OmaGuake config writes."""
+    global _STATE_LOCK_DEPTH
+    if _STATE_LOCK_DEPTH > 0:
+        _STATE_LOCK_DEPTH += 1
+        try:
+            yield
+        finally:
+            _STATE_LOCK_DEPTH -= 1
+        return
+
+    lock_dir = Path(RESTORE_STATE_FILE).parent
+    lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if lock_dir.is_symlink():
+        raise RuntimeError(f"refusing to lock through symlink state dir {lock_dir}")
+    lock_path = lock_dir / ".lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _STATE_LOCK_DEPTH += 1
+        try:
+            yield
+        finally:
+            _STATE_LOCK_DEPTH -= 1
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _with_state_lock(fn):
+    def wrapper(*args, **kwargs):
+        cm = _state_lock()
+        try:
+            cm.__enter__()
+        except Exception as e:
+            return {
+                "success": False,
+                "partial": False,
+                "error": f"Could not acquire state lock: {e}",
+            }
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            cm.__exit__(None, None, None)
+    wrapper.__name__ = fn.__name__
+    wrapper.__doc__ = fn.__doc__
+    return wrapper
 
 
 def _save_restore_state(state):
@@ -1282,6 +1569,7 @@ def ensure_blur_rule():
         return {"success": False, "changed": True, "reload_ok": False, "error": f"Hyprland reload failed: {reload_err}"}
     return {"success": True, "changed": True, "reload_ok": True}
 
+@_with_state_lock
 def apply_configuration(
     keychord,
     enable_gestures,
@@ -1386,8 +1674,10 @@ def apply_configuration(
         keep_active_fingers=keep_active_fingers,
     )
 
-    if enable_gestures and disable_gestures and approved_gesture_files is not None:
+    if enable_gestures and disable_gestures:
         def _approved_gesture_plan_matches():
+            if not isinstance(approved_gesture_files, list):
+                return False
             approved_map = {}
             for entry in approved_gesture_files:
                 if not isinstance(entry, dict):
@@ -1396,11 +1686,22 @@ def apply_configuration(
                 ident_raw = entry.get("identity")
                 c_hash = entry.get("content_sha256")
                 p_hash = entry.get("planned_sha256")
-                if not isinstance(res, str) or not res or ident_raw is None or not c_hash or not p_hash:
+                if (
+                    not isinstance(res, str)
+                    or not res.startswith("/")
+                    or res in approved_map
+                    or ident_raw is None
+                    or not isinstance(c_hash, str)
+                    or not _SHA256_HEX_RE.match(c_hash)
+                    or not isinstance(p_hash, str)
+                    or not _SHA256_HEX_RE.match(p_hash)
+                ):
                     return False
                 try:
                     ident = _identity_from_json(ident_raw)
                 except Exception:
+                    return False
+                if ident is None:
                     return False
                 approved_map[res] = (ident, c_hash, p_hash)
 
@@ -1826,6 +2127,7 @@ def apply_configuration(
     }
 
 
+@_with_state_lock
 def restore_configuration():
     """Restore files modified by the last partial or interrupted apply run."""
     try:
@@ -1891,17 +2193,7 @@ def restore_configuration():
 
             if needs_restore:
                 if entry["existed"] is False:
-                    target = p.resolve()
-                    try:
-                        live_ident = _identity(os.stat(target), target)
-                    except FileNotFoundError:
-                        live_ident = None
-                    if live_ident != current_expected:
-                        raise ConcurrentEditError(
-                            f"refusing to unlink {p}: it changed before restore")
-                    if target.exists():
-                        os.unlink(target)
-                        _fsync_dir(target.parent)
+                    _atomic_unlink_if_matches(p.resolve(), current_expected)
                 else:
                     if entry.get("prev_content") is not None:
                         restore_content = entry["prev_content"]
@@ -1978,6 +2270,7 @@ def restore_configuration():
     }
 
 
+@_with_state_lock
 def discard_recovery():
     """Explicit user recovery decision: discard the pending recovery journal
     and keep the current configuration files on disk as-is."""
@@ -2006,6 +2299,7 @@ def _strip_own_block_text(content):
     return (cleaned + "\n") if cleaned else ""
 
 
+@_with_state_lock
 def uninstall_configuration():
     """Restore Hyprland configs modified by OmaGuake before plugin removal.
 
@@ -2046,7 +2340,9 @@ def uninstall_configuration():
             continue
         seen_resolved.add(resolved)
         try:
-            content, expected = read_stable(p)
+            content, expected = read_stable(Path(resolved))
+            if str(p.resolve()) != resolved:
+                raise ConcurrentEditError(f"refusing to read {p}: target path changed")
             next_content = _restore_disabled_gestures_in_text(content)
             if resolved == bindings_resolved:
                 next_content = _strip_own_block_text(next_content)
@@ -2200,11 +2496,9 @@ if __name__ == "__main__":
         approved_gest_files = None
         if len(sys.argv) > 8 and sys.argv[8].strip():
             try:
-                parsed_files = json.loads(sys.argv[8])
-                if isinstance(parsed_files, list):
-                    approved_gest_files = parsed_files
+                approved_gest_files = json.loads(sys.argv[8])
             except Exception:
-                approved_gest_files = []
+                approved_gest_files = object()
         res = apply_configuration(
             chord,
             enable_gest,

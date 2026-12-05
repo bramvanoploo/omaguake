@@ -181,9 +181,15 @@ class TestApplyConfiguration(unittest.TestCase):
                 raise PermissionError("simulated failure on second gesture file")
             return real_atomic_write(path, content, expected, on_staged=on_staged)
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "atomic_write", fail_second_gesture):
             res = cc.apply_configuration(
-                "CTRL + SPACE", True, 3, unbind_key=False, disable_gestures=True
+                "CTRL + SPACE",
+                True,
+                3,
+                unbind_key=False,
+                disable_gestures=True,
+                approved_gesture_files=approved,
             )
 
         self.assertFalse(res["success"])
@@ -233,9 +239,15 @@ class TestApplyConfiguration(unittest.TestCase):
                 raise PermissionError("simulated failure on z_fail.lua")
             return real_atomic_write(path, content, expected, on_staged=on_staged)
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "atomic_write", fail_second_file):
             res = cc.apply_configuration(
-                "CTRL + SPACE", True, 3, unbind_key=False, disable_gestures=True
+                "CTRL + SPACE",
+                True,
+                3,
+                unbind_key=False,
+                disable_gestures=True,
+                approved_gesture_files=approved,
             )
 
         self.assertFalse(res["success"])
@@ -317,9 +329,16 @@ class TestApplyConfiguration(unittest.TestCase):
             write_order.append(("write", pathlib.Path(path).name))
             return real_atomic_write(path, content, expected, on_staged=on_staged)
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "_save_restore_state", spy_save), \
              mock.patch.object(cc, "atomic_write", spy_write):
-            res = cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+            res = cc.apply_configuration(
+                "CTRL + SPACE",
+                True,
+                3,
+                disable_gestures=True,
+                approved_gesture_files=approved,
+            )
         self.assertTrue(res["success"], res)
         self.assertGreaterEqual(len(write_order), 3)
         self.assertEqual(write_order[0], "save_restore")
@@ -329,8 +348,11 @@ class TestApplyConfiguration(unittest.TestCase):
         orig_cfg2 = 'hl.gesture({ fingers = 3, direction = "up" })\n'
         cfg2.write_text(orig_cfg2)
         lua_before = self.content()
+        approved2 = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "_save_restore_state", side_effect=PermissionError("state dir readonly")):
-            res2 = cc.apply_configuration("F12", True, 3, disable_gestures=True)
+            res2 = cc.apply_configuration(
+                "F12", True, 3, disable_gestures=True, approved_gesture_files=approved2
+            )
         self.assertFalse(res2["success"])
         self.assertFalse(res2["partial"])
         self.assertEqual(self.content(), lua_before)
@@ -353,9 +375,16 @@ class TestApplyConfiguration(unittest.TestCase):
                 raise KeyboardInterrupt("simulated mid-apply interruption")
             return res_id
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "atomic_write", interrupt_after_bindings):
             with self.assertRaises(KeyboardInterrupt):
-                cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+                cc.apply_configuration(
+                    "CTRL + SPACE",
+                    True,
+                    3,
+                    disable_gestures=True,
+                    approved_gesture_files=approved,
+                )
 
         self.assertTrue(self.restore_file.exists())
         self.assertEqual(stat.S_IMODE(os.stat(self.restore_file).st_mode), 0o600)
@@ -583,8 +612,15 @@ class TestApplyConfiguration(unittest.TestCase):
                 cfg.write_text(intervening)
             return res_id
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "atomic_write", edit_cfg_after_bindings):
-            res = cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+            res = cc.apply_configuration(
+                "CTRL + SPACE",
+                True,
+                3,
+                disable_gestures=True,
+                approved_gesture_files=approved,
+            )
 
         self.assertFalse(res["success"])
         self.assertTrue(res["partial"])
@@ -622,9 +658,16 @@ class TestApplyConfiguration(unittest.TestCase):
                     raise KeyboardInterrupt("interrupted after second revision")
             return res_id
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "atomic_write", interrupt_after_second_bindings_write):
             with self.assertRaises(KeyboardInterrupt):
-                cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+                cc.apply_configuration(
+                    "CTRL + SPACE",
+                    True,
+                    3,
+                    disable_gestures=True,
+                    approved_gesture_files=approved,
+                )
 
         self.assertEqual(writes["n"], 2)
         self.assertIn("-- Disabled by OmaGuake", self.content())
@@ -657,9 +700,16 @@ class TestApplyConfiguration(unittest.TestCase):
                     raise KeyboardInterrupt("interrupted before second write")
             return real_atomic_write(path, content, expected, on_staged=on_staged)
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "atomic_write", interrupt_before_second_write):
             with self.assertRaises(KeyboardInterrupt):
-                cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+                cc.apply_configuration(
+                    "CTRL + SPACE",
+                    True,
+                    3,
+                    disable_gestures=True,
+                    approved_gesture_files=approved,
+                )
 
         self.assertIn("BEGIN bramvanoploo.omaguake", self.content())
         self.assertNotIn("-- Disabled by OmaGuake", self.content())
@@ -744,8 +794,15 @@ class TestApplyConfiguration(unittest.TestCase):
                 raise PermissionError("denied")
             return real_atomic_write(path, content, expected, on_staged=on_staged)
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "atomic_write", fail_second):
-            res = cc.apply_configuration("CTRL + SPACE", True, 3, disable_gestures=True)
+            res = cc.apply_configuration(
+                "CTRL + SPACE",
+                True,
+                3,
+                disable_gestures=True,
+                approved_gesture_files=approved,
+            )
         self.assertFalse(res["success"])
         journal_before = self.restore_file.read_text()
 
@@ -766,14 +823,14 @@ class TestApplyConfiguration(unittest.TestCase):
         # reload fails, Restore must detect the foreign edit and refuse to
         # overwrite it.
         editor_edit = '-- saved by external editor right after os.replace\n'
-        real_replace = cc.os.replace
+        real_renameat2 = cc._renameat2
 
-        def replace_then_external_save(src, dst):
-            real_replace(src, dst)
-            if pathlib.Path(dst) == self.lua.resolve():
-                pathlib.Path(dst).write_text(editor_edit)
+        def rename_then_external_save(old_dirfd, old_name, new_dirfd, new_name, flags):
+            real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+            if new_name == self.lua.resolve().name:
+                self.lua.resolve().write_text(editor_edit)
 
-        with mock.patch.object(cc.os, "replace", replace_then_external_save), \
+        with mock.patch.object(cc, "_renameat2", rename_then_external_save), \
              mock.patch.object(
                  cc.subprocess,
                  "run",
@@ -825,8 +882,11 @@ class TestApplyConfiguration(unittest.TestCase):
                 raise cc.ConcurrentEditError("simulated concurrent edit")
             return real_atomic_write(path, content, expected, on_staged=on_staged)
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc, "atomic_write", fail_our_block):
-            res = cc.apply_configuration("", True, 3, disable_gestures=True)
+            res = cc.apply_configuration(
+                "", True, 3, disable_gestures=True, approved_gesture_files=approved
+            )
         self.assertFalse(res["success"])
         self.assertFalse(res.get("partial", False))
         self.assertIn('hl.gesture({ fingers = 3', cfg.read_text())
@@ -1445,7 +1505,9 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         self.assertEqual(res_check["rewrite_files"], [])
 
         with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
-            res_apply = cc.apply_configuration("F12", True, 3, disable_gestures=True)
+            res_apply = cc.apply_configuration(
+                "F12", True, 3, disable_gestures=True, approved_gesture_files=[]
+            )
         self.assertTrue(res_apply["success"], res_apply)
         # Unloaded files stay completely untouched on disk.
         self.assertIn('direction = "up"', unloaded_lua.read_text())
@@ -1606,8 +1668,11 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         input_lua.write_text(input_orig)
         t2_lua.write_text(t2_orig)
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
-            res = cc.apply_configuration("F12", True, 3, disable_gestures=True)
+            res = cc.apply_configuration(
+                "F12", True, 3, disable_gestures=True, approved_gesture_files=approved
+            )
         self.assertTrue(res["success"], res)
         # Normal recovery journal is cleared after Apply succeeds.
         self.assertFalse(self.restore_file.exists())
@@ -1620,8 +1685,13 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         self.assertEqual(t2_lua.read_text(), t2_orig)
 
         # Re-enable with replacement, then run documented uninstall command.
+        approved2 = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
-            self.assertTrue(cc.apply_configuration("F12", True, 3, disable_gestures=True)["success"])
+            self.assertTrue(
+                cc.apply_configuration(
+                    "F12", True, 3, disable_gestures=True, approved_gesture_files=approved2
+                )["success"]
+            )
         self.assertFalse(self.restore_file.exists())
         self.assertIn(cc.DISABLED_GESTURE_MARKER, input_lua.read_text())
 
@@ -1639,8 +1709,13 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         input_orig = 'hl.gesture({ fingers = 3, direction = "up" })\n'
         input_lua.write_text(input_orig)
 
+        approved = cc.check_gesture_conflict(3)["rewrite_targets"]
         with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
-            self.assertTrue(cc.apply_configuration("F12", True, 3, disable_gestures=True)["success"])
+            self.assertTrue(
+                cc.apply_configuration(
+                    "F12", True, 3, disable_gestures=True, approved_gesture_files=approved
+                )["success"]
+            )
             self.assertIn(cc.DISABLED_GESTURE_MARKER, input_lua.read_text())
             res_4 = cc.apply_configuration("F12", True, 4, disable_gestures=False)
         self.assertTrue(res_4["success"], res_4)
@@ -1650,6 +1725,7 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         events = []
         real_fsync = cc.os.fsync
         real_replace = cc.os.replace
+        real_renameat2 = cc._renameat2
         real_unlink = cc.os.unlink
 
         def spy_fsync(fd):
@@ -1660,29 +1736,178 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
             events.append(("replace", str(pathlib.Path(dst).name)))
             return real_replace(src, dst)
 
-        def spy_unlink(p):
+        def spy_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags):
+            events.append(("renameat2", str(new_name), flags))
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        def spy_unlink(p, **kwargs):
             events.append(("unlink", str(pathlib.Path(p).name)))
-            return real_unlink(p)
+            return real_unlink(p, **kwargs)
 
         with mock.patch.object(cc.os, "fsync", side_effect=spy_fsync), \
              mock.patch.object(cc.os, "replace", side_effect=spy_replace), \
+             mock.patch.object(cc, "_renameat2", side_effect=spy_renameat2), \
              mock.patch.object(cc.os, "unlink", side_effect=spy_unlink), \
              mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
             res = cc.apply_configuration("CTRL + SPACE", False)
 
         self.assertTrue(res["success"], res)
-        # Journal saved before bindings.lua replaced; every replace followed by dir fsync
-        # and preceded by staged file fsync; final journal unlink also dir-fsynced.
-        replace_indices = [i for i, ev in enumerate(events) if ev[0] == "replace"]
-        self.assertGreaterEqual(len(replace_indices), 2)
-        bindings_idx = next(i for i, ev in enumerate(events) if ev == ("replace", "bindings.lua"))
-        first_journal_idx = next(i for i, ev in enumerate(events) if ev == ("replace", "pending-restore.json"))
-        self.assertLess(first_journal_idx, bindings_idx)
-        for idx in replace_indices:
+        # Journal saved & dir-fsynced before bindings.lua exchanged; every
+        # journal replace preceded by file fsync and followed by dir fsync;
+        # bindings.lua exchange followed by old-inode unlink and dir fsync;
+        # final journal unlink also dir-fsynced.
+        journal_replaces = [i for i, ev in enumerate(events) if ev == ("replace", "pending-restore.json")]
+        self.assertGreaterEqual(len(journal_replaces), 2)
+        bindings_idx = next(i for i, ev in enumerate(events) if ev[0] == "renameat2" and ev[1] == "bindings.lua")
+        self.assertLess(journal_replaces[0], bindings_idx)
+        for idx in journal_replaces:
             self.assertEqual(events[idx - 1][0], "fsync", f"missing pre-replace fsync at {events[:idx+1]}")
             self.assertEqual(events[idx + 1][0], "fsync", f"missing post-replace dir fsync at {events[idx:]}")
+        self.assertEqual(events[bindings_idx - 1][0], "fsync")
+        self.assertEqual(events[bindings_idx + 1][0], "unlink")
+        self.assertEqual(events[bindings_idx + 2][0], "fsync")
         unlink_idx = next(i for i, ev in enumerate(events) if ev == ("unlink", "pending-restore.json"))
         self.assertEqual(events[unlink_idx + 1][0], "fsync")
+
+    def test_gesture_replacement_refuses_missing_or_wrong_type_approval_payload(self):
+        (self.hypr / "hyprland.lua").write_text('require("hypr.input")\nrequire("hypr.bindings")\n')
+        input_lua = self.hypr / "input.lua"
+        input_orig = 'hl.gesture({ fingers = 3, direction = "up", action = "workspace +1" })\n'
+        input_lua.write_text(input_orig)
+        lua_orig = self.lua.read_text()
+
+        # Python API: None, wrong types, malformed dicts, duplicates all rejected fail-closed.
+        bad_payloads = [
+            None,
+            {},
+            "[]",
+            123,
+            True,
+            [str(input_lua)],
+            [{"resolved": str(input_lua.resolve())}],
+            [{
+                "resolved": str(input_lua.resolve()),
+                "identity": [1, 2, 3, 4, 5, 6, None],
+                "content_sha256": "not-hex",
+                "planned_sha256": "a" * 64,
+            }],
+        ]
+        for payload in bad_payloads:
+            with mock.patch.object(cc.subprocess, "run", lambda *a, **k: None):
+                res = cc.apply_configuration(
+                    "F12", True, 3, disable_gestures=True, approved_gesture_files=payload
+                )
+            self.assertFalse(res["success"], f"expected refusal for payload={payload!r}")
+            self.assertEqual(res.get("conflict_type"), "gesture")
+            self.assertEqual(input_lua.read_text(), input_orig)
+            self.assertEqual(self.lua.read_text(), lua_orig)
+
+        # CLI subprocess: missing arg 8, non-list JSON, invalid JSON all rejected fail-closed.
+        env = dict(os.environ, HOME=self.tmp.name, XDG_STATE_HOME=str(self.state_dir.parent.parent))
+        script = str(pathlib.Path(cc.__file__).resolve())
+        cli_cases = [
+            [sys.executable, script, "apply", "F12", "1", "3", "0", "1", "0"],
+            [sys.executable, script, "apply", "F12", "1", "3", "0", "1", "0", "{}"],
+            [sys.executable, script, "apply", "F12", "1", "3", "0", "1", "0", "not-json"],
+            [sys.executable, script, "apply", "F12", "1", "3", "0", "1", "0", json.dumps([str(input_lua)])],
+        ]
+        for cmd in cli_cases:
+            proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            self.assertNotEqual(proc.returncode, 0, f"expected CLI failure for {cmd}: {proc.stdout}")
+            parsed = json.loads(proc.stdout)
+            self.assertFalse(parsed["success"])
+            self.assertEqual(parsed.get("conflict_type"), "gesture")
+            self.assertEqual(input_lua.read_text(), input_orig)
+            self.assertEqual(self.lua.read_text(), lua_orig)
+
+    def test_concurrent_save_between_final_check_and_replace_is_preserved_not_clobbered(self):
+        # Simulates an external editor saving to target AFTER atomic_write's
+        # pre-swap identity check passes and RIGHT BEFORE renameat2(RENAME_EXCHANGE).
+        (self.hypr / "hyprland.lua").write_text('require("hypr.input")\nrequire("hypr.bindings")\n')
+        input_lua = self.hypr / "input.lua"
+        orig = 'hl.gesture({ fingers = 3, direction = "up", action = "workspace +1" })\n'
+        input_lua.write_text(orig)
+        content, expected = cc.read_stable(input_lua)
+
+        # Case 1: External atomic save replaces target right before RENAME_EXCHANGE.
+        external_save = 'hl.gesture({ fingers = 3, direction = "up", action = "killactive" })\n'
+        real_renameat2 = cc._renameat2
+        injected = {"done": False}
+
+        def race_before_exchange(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if not injected["done"] and new_name == input_lua.name and flags == cc._RENAME_EXCHANGE:
+                injected["done"] = True
+                tmp_ext = input_lua.with_name("external.tmp")
+                tmp_ext.write_text(external_save)
+                os.replace(tmp_ext, input_lua)
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=race_before_exchange):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(input_lua, "-- stale approved rewrite\n", expected)
+
+        self.assertEqual(input_lua.read_text(), external_save)
+        self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
+
+        # Case 2: Same-size in-place edit preserving exact mtime_ns right before RENAME_EXCHANGE.
+        input_lua.write_text("AAAA\n")
+        st_orig = os.stat(input_lua)
+        _, exp_same = cc.read_stable(input_lua)
+        injected2 = {"done": False}
+
+        def race_inplace_same_size_same_mtime(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if not injected2["done"] and new_name == input_lua.name and flags == cc._RENAME_EXCHANGE:
+                injected2["done"] = True
+                with open(input_lua, "r+b") as fh:
+                    fh.seek(0)
+                    fh.write(b"BBBB\n")
+                os.utime(input_lua, ns=(st_orig.st_atime_ns, st_orig.st_mtime_ns))
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=race_inplace_same_size_same_mtime):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(input_lua, "OUR!\n", exp_same)
+
+        self.assertEqual(input_lua.read_text(), "BBBB\n")
+        self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
+
+        # Case 3: Fresh file created concurrently right before RENAME_NOREPLACE.
+        fresh = self.hypr / "brand_new.lua"
+        _, exp_none = cc.read_stable(fresh)
+        self.assertIsNone(exp_none)
+        injected3 = {"done": False}
+
+        def race_before_noreplace(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if not injected3["done"] and new_name == fresh.name and flags == cc._RENAME_NOREPLACE:
+                injected3["done"] = True
+                fresh.write_text("-- created concurrently\n")
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=race_before_noreplace):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(fresh, "-- ours\n", exp_none)
+
+        self.assertEqual(fresh.read_text(), "-- created concurrently\n")
+        self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
+
+    def test_atomic_unlink_preserves_file_modified_right_before_unlink(self):
+        created = self.hypr / "created_by_plugin.lua"
+        created.write_text("-- plugin created\n")
+        _, expected = cc.read_stable(created)
+        real_renameat2 = cc._renameat2
+        injected = {"done": False}
+
+        def race_before_unlink(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if not injected["done"] and old_name == created.name and flags == cc._RENAME_NOREPLACE:
+                injected["done"] = True
+                created.write_text("-- user edited right before restore unlink\n")
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=race_before_unlink):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc._atomic_unlink_if_matches(created, expected)
+
+        self.assertEqual(created.read_text(), "-- user edited right before restore unlink\n")
 
 
 if __name__ == "__main__":

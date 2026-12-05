@@ -315,6 +315,9 @@ PanelWindow {
 
   function _runApplyCommand(params, isRetry) {
     if (!configManager) return
+    if (params.disableGestures && !Array.isArray(params.approvedGestureTargets)) {
+      return
+    }
     root.isApplying = true
     var cmd = [
       configManager.conflictCheckerScript,
@@ -326,7 +329,7 @@ PanelWindow {
       params.disableGestures ? "1" : "0",
       isRetry ? "1" : "0"
     ]
-    if (params.disableGestures && Array.isArray(params.approvedGestureTargets)) {
+    if (params.disableGestures) {
       cmd.push(JSON.stringify(params.approvedGestureTargets))
     }
     applyProc.command = cmd
@@ -354,6 +357,7 @@ PanelWindow {
 
   function applyGesturesDirectly(enabled, fingers, disableGestures, approvedTargets) {
     if (!configManager || root.isApplying) return
+    if (disableGestures && !Array.isArray(approvedTargets)) return
     prevKeybinding = currentKeybinding
     prevGesturesEnabled = gesturesEnabled
     prevGestureFingers = gestureFingers
@@ -364,7 +368,7 @@ PanelWindow {
       gestureFingers: fingers,
       unbindKey: false,
       disableGestures: !!disableGestures,
-      approvedGestureTargets: (disableGestures && Array.isArray(approvedTargets)) ? approvedTargets : null
+      approvedGestureTargets: disableGestures ? approvedTargets : null
     }
     lastApplyParams = params
     gesturesEnabled = !!enabled
