@@ -1909,6 +1909,181 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
 
         self.assertEqual(created.read_text(), "-- user edited right before restore unlink\n")
 
+    def test_displaced_fifo_does_not_stall_and_rolls_back_cleanly(self):
+        target = self.hypr / "fifo_race.lua"
+        target.write_text("original\n")
+        _, expected = cc.read_stable(target)
+        real_renameat2 = cc._renameat2
+        injected = {"done": False}
+
+        def replace_with_fifo_before_exchange(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if not injected["done"] and new_name == target.name and flags == cc._RENAME_EXCHANGE:
+                injected["done"] = True
+                fifo_tmp = self.hypr / "planted.fifo"
+                os.mkfifo(fifo_tmp)
+                os.replace(fifo_tmp, target)
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=replace_with_fifo_before_exchange):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(target, "staged\n", expected)
+
+        self.assertTrue(stat.S_ISFIFO(os.lstat(target).st_mode))
+        self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
+
+    def test_displaced_oversized_and_growing_file_are_rejected_bounded(self):
+        target = self.hypr / "size_race.lua"
+        target.write_text("short\n")
+        _, expected = cc.read_stable(target)
+        oversized = "X" * (1024 * 1024)
+        real_renameat2 = cc._renameat2
+        real_open = cc.os.open
+        opened_tmp_for_verify = []
+        injected = {"done": False}
+
+        def replace_with_large_before_exchange(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if not injected["done"] and new_name == target.name and flags == cc._RENAME_EXCHANGE:
+                injected["done"] = True
+                big_tmp = self.hypr / "big.tmp"
+                big_tmp.write_text(oversized)
+                os.replace(big_tmp, target)
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        def spy_open(path, flags, *args, **kwargs):
+            if isinstance(path, str) and ".tmp." in path and (flags & os.O_NONBLOCK):
+                opened_tmp_for_verify.append(path)
+            return real_open(path, flags, *args, **kwargs)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=replace_with_large_before_exchange), \
+             mock.patch.object(cc.os, "open", side_effect=spy_open):
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(target, "staged\n", expected)
+
+        # Oversized displaced file was rejected at lstat before opening/reading it.
+        self.assertEqual(target.read_text(), oversized)
+        self.assertEqual(len(opened_tmp_for_verify), 2)  # only _fsync_file_at + _is_regular_identity_at on staged
+
+        # Direct bounded-read test: growing fd past expected_size stops at expected_size + 1.
+        grow = self.hypr / "grow.lua"
+        grow.write_text("12345")
+        _, exp_grow = cc.read_stable(grow)
+        exp_sha = cc._EXPECTED_SHA256_BY_IDENT[exp_grow]
+        dir_fd = os.open(str(self.hypr), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            read_sizes = []
+            real_read = cc.os.read
+
+            def fake_growing_read(fd, n):
+                read_sizes.append(n)
+                if len(read_sizes) == 1:
+                    return b"12345"
+                return b"Z"  # simulates appended bytes beyond expected_size
+
+            with mock.patch.object(cc.os, "read", side_effect=fake_growing_read):
+                ok = cc._verify_displaced_fd(grow.name, dir_fd, exp_grow, exp_sha)
+            self.assertFalse(ok)
+            self.assertEqual(read_sizes, [5, 1])
+        finally:
+            os.close(dir_fd)
+
+    def test_rollback_race_preserves_newer_save_and_reports_recovery_filename(self):
+        # Case A: Editor A saves V2 before Swap #1, and Editor B saves V3
+        # between Swap #1's ownership check and rollback Swap #2!
+        target = self.hypr / "rollback_race.lua"
+        target.write_text("V1\n")
+        _, expected = cc.read_stable(target)
+        v2 = "V2-editor-a\n"
+        v3 = "V3-editor-b\n"
+        real_renameat2 = cc._renameat2
+        exchange_count = {"n": 0}
+
+        def double_race(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if new_name == target.name and flags == cc._RENAME_EXCHANGE:
+                exchange_count["n"] += 1
+                if exchange_count["n"] == 1:
+                    # Editor A saves V2 right before Swap #1
+                    tmp_a = self.hypr / "ed_a.tmp"
+                    tmp_a.write_text(v2)
+                    os.replace(tmp_a, target)
+                elif exchange_count["n"] == 2:
+                    # Editor B saves V3 right between rollback ownership check and Swap #2
+                    tmp_b = self.hypr / "ed_b.tmp"
+                    tmp_b.write_text(v3)
+                    os.replace(tmp_b, target)
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=double_race):
+            with self.assertRaises(cc.ConcurrentEditError) as ctx:
+                cc.atomic_write(target, "staged\n", expected)
+
+        # Editor B's newer V3 is restored to the live path, AND V2 is preserved
+        # at the recovery filename reported in the error message.
+        self.assertEqual(target.read_text(), v3)
+        msg = str(ctx.exception)
+        self.assertIn("displaced revision preserved at ", msg)
+        rec_path = pathlib.Path(msg.split("displaced revision preserved at ", 1)[1].strip())
+        self.assertTrue(rec_path.exists(), f"missing reported recovery file: {rec_path}")
+        self.assertTrue(rec_path.name.endswith(".concurrent.bak"))
+        self.assertEqual(rec_path.read_text(), v2)
+
+        # Case B: Editor B saves V3 immediately after Swap #1 (before rollback check).
+        target2 = self.hypr / "rollback_race2.lua"
+        target2.write_text("V1\n")
+        _, expected2 = cc.read_stable(target2)
+        ex2 = {"n": 0}
+
+        def post_swap_editor_b(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if new_name == target2.name and flags == cc._RENAME_EXCHANGE:
+                ex2["n"] += 1
+                if ex2["n"] == 1:
+                    tmp_a = self.hypr / "ed_a2.tmp"
+                    tmp_a.write_text(v2)
+                    os.replace(tmp_a, target2)
+                    res = real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+                    tmp_b = self.hypr / "ed_b2.tmp"
+                    tmp_b.write_text(v3)
+                    os.replace(tmp_b, target2)
+                    return res
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=post_swap_editor_b):
+            with self.assertRaises(cc.ConcurrentEditError) as ctx2:
+                cc.atomic_write(target2, "staged\n", expected2)
+
+        self.assertEqual(target2.read_text(), v3)
+        msg2 = str(ctx2.exception)
+        self.assertIn("displaced revision preserved at ", msg2)
+        rec_path2 = pathlib.Path(msg2.split("displaced revision preserved at ", 1)[1].strip())
+        self.assertTrue(rec_path2.exists())
+        self.assertEqual(rec_path2.read_text(), v2)
+
+    def test_atomic_unlink_rollback_collision_reports_recovery_path(self):
+        created = self.hypr / "unlink_collide.lua"
+        created.write_text("orig\n")
+        _, expected = cc.read_stable(created)
+        real_renameat2 = cc._renameat2
+        calls = {"n": 0}
+
+        def collide_during_unlink(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if flags == cc._RENAME_NOREPLACE:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    created.write_text("V2-before-unlink\n")
+                elif calls["n"] == 2:
+                    created.write_text("V3-new-file\n")
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        with mock.patch.object(cc, "_renameat2", side_effect=collide_during_unlink):
+            with self.assertRaises(cc.ConcurrentEditError) as ctx:
+                cc._atomic_unlink_if_matches(created, expected)
+
+        self.assertEqual(created.read_text(), "V3-new-file\n")
+        msg = str(ctx.exception)
+        self.assertIn("displaced revision preserved at ", msg)
+        rec_path = pathlib.Path(msg.split("displaced revision preserved at ", 1)[1].strip())
+        self.assertTrue(rec_path.exists())
+        self.assertEqual(rec_path.read_text(), "V2-before-unlink\n")
+
 
 if __name__ == "__main__":
     unittest.main()

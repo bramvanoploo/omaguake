@@ -749,23 +749,35 @@ def _renameat2(old_dirfd, old_name, new_dirfd, new_name, flags):
         raise OSError(err, os.strerror(err), str(old_name), None, str(new_name))
 
 
+MAX_CONFIG_BYTES = 16 * 1024 * 1024
+
+
 def read_stable(path):
-    """Read a config file from a single open file descriptor and capture its
-    identity + content hash so a later atomic_write can prove the exact
-    revision displaced at swap time matches what was read.
+    """Read a regular config file from a single non-blocking open file
+    descriptor with a strict size cap and capture its identity + content hash
+    so a later atomic_write can prove the exact revision displaced at swap
+    time matches what was read.
     Returns (content, expected); expected is None when the file does not exist.
     Raises ConcurrentEditError if the file mutates while being read."""
     try:
-        fd = os.open(str(path), os.O_RDONLY)
+        fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
         return "", None
     try:
         st1 = os.fstat(fd)
+        if not stat.S_ISREG(st1.st_mode):
+            raise RuntimeError(f"refusing to read non-regular file {path}")
+        if st1.st_size > MAX_CONFIG_BYTES:
+            raise RuntimeError(f"refusing to read oversized file {path} ({st1.st_size} bytes)")
         chunks = []
+        total = 0
         while True:
             chunk = os.read(fd, 65536)
             if not chunk:
                 break
+            total += len(chunk)
+            if total > MAX_CONFIG_BYTES:
+                raise RuntimeError(f"refusing to read oversized file {path} (>{MAX_CONFIG_BYTES} bytes)")
             chunks.append(chunk)
         raw = b"".join(chunks)
         st2 = os.fstat(fd)
@@ -794,18 +806,80 @@ def _fsync_dir(dir_path):
 
 def _fsync_file_at(name, dir_fd):
     """Flush a staged regular file's data and inode metadata via dir_fd."""
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
+def _lstat_key(st):
+    return (st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode, st.st_uid, st.st_gid)
+
+
+def _is_regular_identity_at(name, dir_fd, expected_identity):
+    """Return True iff `name` in `dir_fd` is a regular file matching
+    `expected_identity` without following symlinks or blocking on FIFOs."""
+    try:
+        lst = os.lstat(name, dir_fd=dir_fd)
+    except OSError:
+        return False
+    if not stat.S_ISREG(lst.st_mode) or _lstat_key(lst) != expected_identity[:6]:
+        return False
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        return stat.S_ISREG(st.st_mode) and _identity(st, fd) == expected_identity
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _preserve_displaced_file(dir_fd, tmp_base, target):
+    """Move a displaced concurrent edit at `tmp_base` to a durable, non-active
+    `.concurrent.bak` filename beside `target` via RENAME_NOREPLACE and fsync
+    the directory. Always returns the preserved recovery path."""
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+    for n in range(1000):
+        suffix = "" if n == 0 else f".{n}"
+        rec_base = f"{target.name}.{stamp}{suffix}.concurrent.bak"
+        try:
+            _renameat2(dir_fd, tmp_base, dir_fd, rec_base, _RENAME_NOREPLACE)
+            os.fsync(dir_fd)
+            return str(target.parent / rec_base)
+        except OSError as e:
+            if e.errno == errno.EEXIST:
+                continue
+            break
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    return str(target.parent / tmp_base)
+
+
 def _verify_displaced_fd(name, dir_fd, expected, expected_sha256):
     """Return True iff `name` in `dir_fd` is a regular file matching `expected`
-    (inode, mtime_ns, size, mode, uid, gid, POSIX ACL) and `expected_sha256`."""
+    (inode, mtime_ns, size, mode, uid, gid, POSIX ACL) and `expected_sha256`.
+
+    Checks lstat type and metadata before opening, opens with O_NOFOLLOW |
+    O_NONBLOCK so a FIFO/device/symlink can never block or be followed, and
+    streams the digest in fixed chunks capped strictly at expected_size."""
     try:
-        disp_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        lst = os.lstat(name, dir_fd=dir_fd)
+    except OSError:
+        return False
+    if not stat.S_ISREG(lst.st_mode):
+        return False
+    if _lstat_key(lst) != expected[:6]:
+        return False
+
+    try:
+        disp_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     except OSError:
         return False
     try:
@@ -815,13 +889,18 @@ def _verify_displaced_fd(name, dir_fd, expected, expected_sha256):
         if _identity(disp_st, disp_fd) != expected:
             return False
         if expected_sha256 is not None:
-            chunks = []
-            while True:
-                chunk = os.read(disp_fd, 65536)
+            expected_size = expected[2]
+            hasher = hashlib.sha256()
+            remaining = expected_size
+            while remaining > 0:
+                chunk = os.read(disp_fd, min(65536, remaining))
                 if not chunk:
-                    break
-                chunks.append(chunk)
-            if hashlib.sha256(b"".join(chunks)).hexdigest() != expected_sha256:
+                    return False
+                hasher.update(chunk)
+                remaining -= len(chunk)
+            if os.read(disp_fd, 1):
+                return False
+            if hasher.hexdigest() != expected_sha256:
                 return False
         return True
     except OSError:
@@ -834,7 +913,8 @@ def _atomic_unlink_if_matches(target, expected):
     """Atomically isolate `target` via RENAME_NOREPLACE and unlink it only if
     the isolated inode still matches `expected` (and its recorded SHA-256).
     If another process edited or replaced `target` in the meantime, restore it
-    in place and raise ConcurrentEditError."""
+    in place (or preserve it at a reported recovery filename) and raise
+    ConcurrentEditError."""
     target = Path(target).resolve()
     dir_fd = os.open(str(target.parent), os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -844,7 +924,7 @@ def _atomic_unlink_if_matches(target, expected):
             cur_st = os.lstat(target_base, dir_fd=dir_fd)
         except FileNotFoundError:
             return
-        if not stat.S_ISREG(cur_st.st_mode) or _identity(cur_st, target) != expected:
+        if not stat.S_ISREG(cur_st.st_mode) or not _is_regular_identity_at(target_base, dir_fd, expected):
             raise ConcurrentEditError(
                 f"refusing to unlink {target}: it changed before restore"
             )
@@ -860,12 +940,18 @@ def _atomic_unlink_if_matches(target, expected):
             os.unlink(tmp_base, dir_fd=dir_fd)
             os.fsync(dir_fd)
             return
-        # Mismatch: restore the concurrently modified file atomically.
+        # Mismatch: restore the concurrently modified file atomically; if a new
+        # file already occupies target_base, preserve the displaced file cleanly
+        # and report its exact recovery path.
         try:
             _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_NOREPLACE)
             os.fsync(dir_fd)
         except OSError:
-            pass
+            recovery_path = _preserve_displaced_file(dir_fd, tmp_base, target)
+            raise ConcurrentEditError(
+                f"refusing to unlink {target}: it changed concurrently before restore; "
+                f"displaced revision preserved at {recovery_path}"
+            )
         raise ConcurrentEditError(
             f"refusing to unlink {target}: it changed concurrently before restore"
         )
@@ -981,33 +1067,53 @@ def atomic_write(path, content, expected=_NO_EXPECTED, on_staged=None):
                     tmp_present = False
                     os.fsync(dir_fd)
                 else:
-                    # A concurrent save landed right before the swap: put its
-                    # exact inode back onto target if target still holds ours.
+                    # A concurrent save landed right before the swap. Put its
+                    # exact inode back onto target if target still holds ours;
+                    # if another editor saved in the rollback window, restore
+                    # the newer file onto target if possible and ALWAYS preserve
+                    # any displaced revision at a reported recovery filename.
                     try:
-                        live_st = os.lstat(target_base, dir_fd=dir_fd)
-                        live_is_ours = (
-                            stat.S_ISREG(live_st.st_mode)
-                            and _identity(live_st, target) == staged_identity
-                        )
+                        disp_lstat_key = _lstat_key(os.lstat(tmp_base, dir_fd=dir_fd))
                     except OSError:
-                        live_is_ours = False
-                    if live_is_ours:
+                        disp_lstat_key = None
+
+                    if _is_regular_identity_at(target_base, dir_fd, staged_identity):
                         _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_EXCHANGE)
+                        if _is_regular_identity_at(tmp_base, dir_fd, staged_identity):
+                            os.unlink(tmp_base, dir_fd=dir_fd)
+                            swapped_user_in_tmp = False
+                            tmp_present = False
+                            os.fsync(dir_fd)
+                            raise ConcurrentEditError(
+                                f"refusing to replace {target}: it changed concurrently before replacement"
+                            )
+                        # A second concurrent save landed right between the
+                        # ownership check and rollback exchange, moving that
+                        # newer save into tmp_base. Swap it right back onto
+                        # target_base if target_base still holds the first
+                        # displaced file, then preserve the remaining displaced
+                        # revision at an explicit recovery filename.
                         try:
-                            back_st = os.lstat(tmp_base, dir_fd=dir_fd)
-                            if (
-                                stat.S_ISREG(back_st.st_mode)
-                                and _identity(back_st, tmp_name) == staged_identity
-                            ):
-                                os.unlink(tmp_base, dir_fd=dir_fd)
-                                swapped_user_in_tmp = False
-                                tmp_present = False
+                            cur_live_key = _lstat_key(os.lstat(target_base, dir_fd=dir_fd))
                         except OSError:
-                            pass
-                        os.fsync(dir_fd)
-                    raise ConcurrentEditError(
-                        f"refusing to replace {target}: it changed concurrently before replacement"
-                    )
+                            cur_live_key = None
+                        if disp_lstat_key is not None and cur_live_key == disp_lstat_key:
+                            _renameat2(dir_fd, tmp_base, dir_fd, target_base, _RENAME_EXCHANGE)
+                        recovery_path = _preserve_displaced_file(dir_fd, tmp_base, target)
+                        swapped_user_in_tmp = False
+                        tmp_present = False
+                        raise ConcurrentEditError(
+                            f"refusing to replace {target}: concurrent saves occurred during rollback; "
+                            f"displaced revision preserved at {recovery_path}"
+                        )
+                    else:
+                        recovery_path = _preserve_displaced_file(dir_fd, tmp_base, target)
+                        swapped_user_in_tmp = False
+                        tmp_present = False
+                        raise ConcurrentEditError(
+                            f"refusing to replace {target}: it changed concurrently before replacement; "
+                            f"displaced revision preserved at {recovery_path}"
+                        )
         except BaseException:
             if tmp_present and not swapped_user_in_tmp:
                 try:
@@ -1032,45 +1138,61 @@ def backup_file(path):
     matches the source."""
     src = path.resolve()
     try:
-        st = os.stat(src)
+        src_fd = os.open(str(src), os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
         return None
-    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
-    base = path.with_suffix(path.suffix + f".{stamp}")
-    for n in range(1000):
-        bak = base.with_name(base.name + ("" if n == 0 else f".{n}") + ".bak")
-        try:
-            fd = os.open(str(bak), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            break
-        except FileExistsError:
-            continue
-    else:
-        raise RuntimeError(f"could not create a unique backup beside {path}")
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(src.read_bytes())
-            f.flush()
-            os.fsync(f.fileno())
-        # Mirror the source's OWNERSHIP first: an ACL's owning-group entry and
-        # mask apply to the file's owning group, so carrying an ACL over onto a
-        # differently-owned backup would hand its access to our group. If the
-        # ownership can't be matched, the backup cannot safely carry the
-        # source's group access by ACL or by mode bits, so keep it owner-only
-        # (the 0600 it was created with) rather than expose a private config.
+        st = os.fstat(src_fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError(f"refusing to back up non-regular file {src}")
+        if st.st_size > MAX_CONFIG_BYTES:
+            raise RuntimeError(f"refusing to back up oversized file {src} ({st.st_size} bytes)")
+        stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime())
+        base = path.with_suffix(path.suffix + f".{stamp}")
+        for n in range(1000):
+            bak = base.with_name(base.name + ("" if n == 0 else f".{n}") + ".bak")
+            try:
+                fd = os.open(str(bak), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise RuntimeError(f"could not create a unique backup beside {path}")
         try:
-            os.chown(bak, st.st_uid, st.st_gid)
-            _copy_access(src, bak, st)
-        except (OSError, RuntimeError):
-            os.chmod(bak, 0o600)
-        os.utime(bak, ns=(st.st_atime_ns, st.st_mtime_ns))
-        _fsync_dir(bak.parent)
-    except BaseException:
-        try:
-            os.unlink(bak)
-        except OSError:
-            pass
-        raise
-    return bak
+            with os.fdopen(fd, "wb") as f:
+                total = 0
+                while True:
+                    chunk = os.read(src_fd, 65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_CONFIG_BYTES:
+                        raise RuntimeError(f"refusing to back up oversized file {src} (>{MAX_CONFIG_BYTES} bytes)")
+                    f.write(chunk)
+                f.flush()
+                os.fsync(f.fileno())
+            # Mirror the source's OWNERSHIP first: an ACL's owning-group entry and
+            # mask apply to the file's owning group, so carrying an ACL over onto a
+            # differently-owned backup would hand its access to our group. If the
+            # ownership can't be matched, the backup cannot safely carry the
+            # source's group access by ACL or by mode bits, so keep it owner-only
+            # (the 0600 it was created with) rather than expose a private config.
+            try:
+                os.chown(bak, st.st_uid, st.st_gid)
+                _copy_access(src, bak, st)
+            except (OSError, RuntimeError):
+                os.chmod(bak, 0o600)
+            os.utime(bak, ns=(st.st_atime_ns, st.st_mtime_ns))
+            _fsync_dir(bak.parent)
+        except BaseException:
+            try:
+                os.unlink(bak)
+            except OSError:
+                pass
+            raise
+        return bak
+    finally:
+        os.close(src_fd)
 
 DISABLED_GESTURE_MARKER = "-- Disabled by OmaGuake (replaced with OmaGuake gesture)"
 
@@ -1334,9 +1456,26 @@ def _run_hyprctl_reload():
 
 
 def _read_nofollow_text(path):
-    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "r", encoding="utf-8") as f:
-        return f.read()
+    fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise RuntimeError(f"refusing to read non-regular file {path}")
+        if st.st_size > MAX_CONFIG_BYTES:
+            raise RuntimeError(f"refusing to read oversized file {path} ({st.st_size} bytes)")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_CONFIG_BYTES:
+                raise RuntimeError(f"refusing to read oversized file {path} (>{MAX_CONFIG_BYTES} bytes)")
+            chunks.append(chunk)
+        return b"".join(chunks).decode("utf-8")
+    finally:
+        os.close(fd)
 
 
 def _sha256_text(text):
