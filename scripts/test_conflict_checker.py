@@ -16,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -1849,24 +1850,17 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         self.assertEqual(input_lua.read_text(), external_save)
         self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
 
-        # Case 2: Same-size in-place edit preserving exact mtime_ns right before RENAME_EXCHANGE.
+        # Case 2: Same-size in-place edit preserving exact mtime_ns after read_stable.
         input_lua.write_text("AAAA\n")
         st_orig = os.stat(input_lua)
         _, exp_same = cc.read_stable(input_lua)
-        injected2 = {"done": False}
+        with open(input_lua, "r+b") as fh:
+            fh.seek(0)
+            fh.write(b"BBBB\n")
+        os.utime(input_lua, ns=(st_orig.st_atime_ns, st_orig.st_mtime_ns))
 
-        def race_inplace_same_size_same_mtime(old_dirfd, old_name, new_dirfd, new_name, flags):
-            if not injected2["done"] and new_name == input_lua.name and flags == cc._RENAME_EXCHANGE:
-                injected2["done"] = True
-                with open(input_lua, "r+b") as fh:
-                    fh.seek(0)
-                    fh.write(b"BBBB\n")
-                os.utime(input_lua, ns=(st_orig.st_atime_ns, st_orig.st_mtime_ns))
-            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
-
-        with mock.patch.object(cc, "_renameat2", side_effect=race_inplace_same_size_same_mtime):
-            with self.assertRaises(cc.ConcurrentEditError):
-                cc.atomic_write(input_lua, "OUR!\n", exp_same)
+        with self.assertRaises(cc.ConcurrentEditError):
+            cc.atomic_write(input_lua, "OUR!\n", exp_same)
 
         self.assertEqual(input_lua.read_text(), "BBBB\n")
         self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
@@ -1900,7 +1894,9 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         def race_before_unlink(old_dirfd, old_name, new_dirfd, new_name, flags):
             if not injected["done"] and old_name == created.name and flags == cc._RENAME_NOREPLACE:
                 injected["done"] = True
-                created.write_text("-- user edited right before restore unlink\n")
+                tmp_u = self.hypr / "user_edit.tmp"
+                tmp_u.write_text("-- user edited right before restore unlink\n")
+                os.replace(tmp_u, created)
             return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
 
         with mock.patch.object(cc, "_renameat2", side_effect=race_before_unlink):
@@ -2068,7 +2064,9 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
             if flags == cc._RENAME_NOREPLACE:
                 calls["n"] += 1
                 if calls["n"] == 1:
-                    created.write_text("V2-before-unlink\n")
+                    tmp_v2 = self.hypr / "v2.tmp"
+                    tmp_v2.write_text("V2-before-unlink\n")
+                    os.replace(tmp_v2, created)
                 elif calls["n"] == 2:
                     created.write_text("V3-new-file\n")
             return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
@@ -2083,6 +2081,89 @@ class TestHyprConfigScopeAndUninstall(unittest.TestCase):
         rec_path = pathlib.Path(msg.split("displaced revision preserved at ", 1)[1].strip())
         self.assertTrue(rec_path.exists())
         self.assertEqual(rec_path.read_text(), "V2-before-unlink\n")
+
+    def test_open_writer_blocks_replace_so_editor_keeps_edit_on_live_file(self):
+        # Editor opens target for writing BEFORE atomic_write starts (without
+        # having written yet), then finishes writing after atomic_write aborts.
+        target = self.hypr / "editor_open.lua"
+        target.write_text("original\n")
+        _, expected = cc.read_stable(target)
+        editor_fd = os.open(str(target), os.O_RDWR)
+        try:
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc.atomic_write(target, "staged\n", expected)
+            # Editor writes after atomic_write refused: live file receives it.
+            os.ftruncate(editor_fd, 0)
+            os.lseek(editor_fd, 0, os.SEEK_SET)
+            os.write(editor_fd, b"editor-finished-later\n")
+        finally:
+            os.close(editor_fd)
+
+        self.assertEqual(target.read_text(), "editor-finished-later\n")
+        self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
+
+    def test_concurrent_writer_open_during_swap_breaks_lease_rolls_back_and_unblocks(self):
+        # Another process opens target O_RDWR AFTER F_SETLEASE(F_RDLCK) and
+        # BEFORE RENAME_EXCHANGE: kernel pauses its open and breaks our lease;
+        # atomic_write detects the broken lease, rolls back the original inode
+        # to the live path, and releases the lease so the child's write lands
+        # on the live file.
+        target = self.hypr / "lease_break.lua"
+        target.write_text("original\n")
+        _, expected = cc.read_stable(target)
+        real_renameat2 = cc._renameat2
+        child_holder = {}
+
+        def spawn_writer_before_exchange(old_dirfd, old_name, new_dirfd, new_name, flags):
+            if "proc" not in child_holder and new_name == target.name and flags == cc._RENAME_EXCHANGE:
+                child_script = (
+                    "import os, sys; sys.stdout.write('go\\n'); sys.stdout.flush(); "
+                    f"fd = os.open({str(target)!r}, os.O_RDWR); "
+                    "os.ftruncate(fd, 0); os.lseek(fd, 0, os.SEEK_SET); "
+                    "os.write(fd, b'child-writer-edit\\n'); os.close(fd)"
+                )
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", child_script],
+                    stdout=subprocess.PIPE,
+                    text=True,
+                )
+                child_holder["proc"] = proc
+                # Wait until child has started Python and is entering os.open(O_RDWR).
+                self.assertEqual(proc.stdout.readline().strip(), "go")
+                time.sleep(0.08)
+            return real_renameat2(old_dirfd, old_name, new_dirfd, new_name, flags)
+
+        try:
+            with mock.patch.object(cc, "_renameat2", side_effect=spawn_writer_before_exchange):
+                with self.assertRaises(cc.ConcurrentEditError):
+                    cc.atomic_write(target, "staged\n", expected)
+        finally:
+            if "proc" in child_holder:
+                proc = child_holder["proc"]
+                proc.wait(timeout=3.0)
+                if proc.stdout:
+                    proc.stdout.close()
+
+        self.assertEqual(child_holder["proc"].returncode, 0)
+        self.assertEqual(target.read_text(), "child-writer-edit\n")
+        self.assertFalse([p for p in self.hypr.iterdir() if ".tmp." in p.name])
+
+    def test_open_writer_blocks_atomic_unlink_so_editor_keeps_edit(self):
+        created = self.hypr / "unlink_open_writer.lua"
+        created.write_text("plugin-created\n")
+        _, expected = cc.read_stable(created)
+        editor_fd = os.open(str(created), os.O_RDWR)
+        try:
+            with self.assertRaises(cc.ConcurrentEditError):
+                cc._atomic_unlink_if_matches(created, expected)
+            os.ftruncate(editor_fd, 0)
+            os.lseek(editor_fd, 0, os.SEEK_SET)
+            os.write(editor_fd, b"kept-by-editor\n")
+        finally:
+            os.close(editor_fd)
+
+        self.assertTrue(created.exists())
+        self.assertEqual(created.read_text(), "kept-by-editor\n")
 
 
 if __name__ == "__main__":
